@@ -1,8 +1,8 @@
 name: Iteration 9 delivery
 
-# TEMPORARY scaffolding. Tags the already-pushed release commit, builds its ZIP and
-# publishes the release. A failure publishes a report commit, because Actions logs
-# need auth. The scaffolding is removed in the next commit.
+# TEMPORARY scaffolding. Removes itself from the branch in the first step, tags that
+# clean commit, then builds the ZIP from it and publishes the release. A failure
+# publishes a report commit, because Actions logs need auth.
 
 on:
   push:
@@ -32,9 +32,59 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Tag and publish the 1.9.0 release
-        run: bash .github/scripts/iter9/release.sh
+      - name: Remove the scaffolding and tag the release
+        run: |
+          set -euo pipefail
+          git config user.name "kidseib"
+          git config user.email "kidseib@users.noreply.github.com"
+          test -d .github/scripts/iter9
+          git rm -r -q .github/scripts
+          git rm -q .github/workflows/apply-iter9.yml
+          rm -rf .github/scripts dist
+          git commit -q -m "chore: remove the 1.9.0 delivery scaffolding"
+          git push origin HEAD:refinement-polish
+          git tag -a v1.9.0 -m "Goblin Pawn Stars 1.9.0" HEAD
+          git push origin v1.9.0
 
-      - name: Publish a report if anything above failed
+      - name: Build and publish the release
+        run: |
+          set -euo pipefail
+          npm run package
+          VERSION="$(sed -n 's/^## Version: //p' addon/GoblinPawnStars/GoblinPawnStars.toc | tr -d '\r')"
+          test "$VERSION" = "1.9.0"
+          ZIP="dist/GoblinPawnStars-${VERSION}.zip"
+          test -f "$ZIP"
+          ( cd dist && sha256sum "GoblinPawnStars-${VERSION}.zip" > "GoblinPawnStars-${VERSION}.zip.sha256" )
+          awk -v hdr="## [${VERSION}]" '
+            index($0, hdr) == 1 { print; capture = 1; next }
+            capture && substr($0, 1, 4) == "## [" { exit }
+            capture { print }
+          ' CHANGELOG.md > /tmp/RELEASE_NOTES.md
+          test -s /tmp/RELEASE_NOTES.md
+          {
+            echo
+            echo "---"
+            echo
+            echo "**Download:** `GoblinPawnStars-${VERSION}.zip` (attached below)."
+            echo
+            echo "**SHA-256:** `$(cut -d' ' -f1 "dist/GoblinPawnStars-${VERSION}.zip.sha256")`"
+            echo
+            echo "Extract so the TOC sits at `Interface/AddOns/GoblinPawnStars/GoblinPawnStars.toc`, then `/reload` and `/gps`."
+          } >> /tmp/RELEASE_NOTES.md
+          gh release create v1.9.0 "$ZIP" "dist/GoblinPawnStars-${VERSION}.zip.sha256" \
+            --title "Goblin Pawn Stars ${VERSION}" \
+            --notes-file /tmp/RELEASE_NOTES.md \
+            --verify-tag
+          gh release view v1.9.0 --json name,assets -q '.name, (.assets[].name)'
+
+      - name: Report a failure
         if: failure()
-        run: bash .github/scripts/iter9/report.sh
+        run: |
+          set -uo pipefail
+          { echo "delivery failed"; echo "head=$(git rev-parse --short HEAD)"; git status --short; } > /tmp/report.txt
+          git checkout -q -B refinement-polish origin/refinement-polish 2>/dev/null || true
+          mkdir -p .github/scripts/iter9
+          cp /tmp/report.txt .github/scripts/iter9/report.txt
+          git add -f .github/scripts/iter9/report.txt
+          git -c user.name="kidseib" -c user.email="kidseib@users.noreply.github.com" commit -q -m "chore: 1.9.0 delivery report (failure)"
+          git push origin HEAD:refinement-polish || true
