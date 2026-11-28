@@ -1,0 +1,52 @@
+name: Iteration 9 delivery
+
+# TEMPORARY scaffolding. Each phase is its own step so a failure names itself in the
+# job summary; the last step publishes a report commit, because Actions logs need auth.
+# The final step deletes this workflow and every helper file.
+
+on:
+  push:
+    branches: [refinement-polish]
+    paths:
+      - ".github/scripts/iter9/**"
+      - ".github/workflows/apply-iter9.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Assemble the prepared patch
+        run: bash .github/scripts/iter9/assemble.sh
+
+      - name: Gate (syntax, TOC, 107 tests, UI smoke)
+        run: bash .github/scripts/iter9/gate.sh
+
+      - name: Benchmarks (30-minute probe, campaign medians)
+        run: bash .github/scripts/iter9/sims.sh
+
+      - name: Commit and push the branch
+        run: bash .github/scripts/iter9/commit.sh
+
+      - name: Tag and publish the 1.9.0 release
+        run: bash .github/scripts/iter9/publish.sh
+
+      - name: Remove the delivery scaffolding
+        run: bash .github/scripts/iter9/cleanup.sh
+
+      - name: Publish a report if anything above failed
+        if: failure()
+        run: bash .github/scripts/iter9/report.sh
