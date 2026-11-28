@@ -1,6 +1,19 @@
 delivery failed
-head=1530b48 branch=refinement-polish
+head=7684135
+--- live log
+head=76841352541e4fa093a09fccfcffd3c201cc82dd
+target=1530b48f148c3634ef26bbecaae02ade9d5c098d release: v1.9.0 notes, handoff and version bump
+Committer identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <runner@ip-10-0-141-55.ec2.internal>) not allowed
 --- status
-?? .github/scripts/iter9/report.txt
---- sim tail
-(none)
