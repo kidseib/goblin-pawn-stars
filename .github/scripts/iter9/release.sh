@@ -8,7 +8,8 @@ git config user.name "kidseib"
 git config user.email "kidseib@users.noreply.github.com"
 
 echo "head=$(git rev-parse HEAD)"
-TARGET="$(git log --format='%H%x09%s' -40 | awk -F'\t' '$2 ~ /^release: v1\.9\.0/{print $1; exit}')"
+git log --format='%H%x09%s' -40 > /tmp/commits.txt
+TARGET="$(awk -F'\t' '$2 ~ /^release: v1\.9\.0/{print $1; exit}' /tmp/commits.txt)"
 test -n "$TARGET"
 echo "target=$TARGET $(git log --format=%s -1 "$TARGET")"
 
