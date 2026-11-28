@@ -13,3 +13,4 @@ to set your account's default identity.
 Omit --global to set the identity only in this repository.
 
 fatal: empty ident name (for <runner@ip-10-0-141-55.ec2.internal>) not allowed
+head=f74578ae6116107e43a21230bc6c2ef2c1f10fe2
