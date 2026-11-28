@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="https://github.com/kidseib/goblin-pawn-stars/actions/workflows/ci.yml"><img src="https://github.com/kidseib/goblin-pawn-stars/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <img src="https://img.shields.io/badge/version-1.8.0-c9a24a?style=flat-square" alt="Version 1.8.0">
+  <img src="https://img.shields.io/badge/version-1.9.0-c9a24a?style=flat-square" alt="Version 1.9.0">
   <img src="https://img.shields.io/badge/interface-16001-3f7d4e?style=flat-square" alt="Interface 16001">
   <img src="https://img.shields.io/badge/Lua-5.1-2c2d72?style=flat-square&logo=lua&logoColor=white" alt="Lua 5.1">
-  <img src="https://img.shields.io/badge/tests-95%2F95-3f7d4e?style=flat-square" alt="95 of 95 tests passing">
+  <img src="https://img.shields.io/badge/tests-107%2F107-3f7d4e?style=flat-square" alt="107 of 107 tests passing">
   <img src="https://img.shields.io/badge/dependencies-none-6b4f2a?style=flat-square" alt="No runtime dependencies">
   <img src="https://img.shields.io/badge/license-MIT-3f7d4e?style=flat-square" alt="MIT License">
 </p>
@@ -32,24 +32,24 @@
   <a href="#persistence-important-beta-note">Persistence</a> ·
   <a href="#compatibility-and-safety">Safety</a> ·
   <a href="#development">Development</a> ·
-  <a href="TESTING.md">Testing 1.8.0</a> ·
+  <a href="TESTING.md">Testing 1.9.0</a> ·
   <a href="#ai-disclosure">AI disclosure</a> ·
   <a href="#license">License</a>
 </p>
 
-> **Status — 1.8.0.** The addon is feature-complete and passes the
-> 67-test headless suite plus the UI smoke pass. Live-client validation is still in
+> **Status — 1.9.0.** The addon is feature-complete and passes the
+> 107-test headless suite plus the UI smoke pass. Live-client validation is still in
 > progress: see [TESTING.md](TESTING.md) for the in-game checklist and
 > [Testing status](#testing-status) for what is and is not verified.
 >
-> **1.8.0** fixes the journal save failure reported after a few hours of play: the
-> payload now packs the stat and setting sections by position, so a played shop with a
-> full stockroom fits one macro generation again, and a save that meets a full macro
-> list, a name collision or an oversized payload degrades to a smaller save instead of
-> failing for good. **1.7.9** made the login load bounded and spread every macro write
-> across ticks. See the
-> [release notes](https://github.com/kidseib/goblin-pawn-stars/releases/tag/v1.8.0)
-> for the full patch notes.
+> **1.9.0** is the first build cut from `refinement-polish`; `main` still ships 1.8.0
+> until the owner merges. It adds the sidewalk **A-board** (chalk one advertised line a
+> shop day, paid on every sale of that shelf) and the **Curator's Request** (a weekly
+> themed trio for the museum, paid in stock, turning into a display and a small capped
+> offer bonus). **1.8.0** fixed the journal save failure reported after a few hours of
+> play. See the
+> [release notes](https://github.com/kidseib/goblin-pawn-stars/releases/tag/v1.9.0)
+> for the full patch notes, and [HANDOFF.md](HANDOFF.md) if you are continuing this work.
 
 ---
 
@@ -106,8 +106,8 @@ customers are procedural, and no real item, bag slot or copper is ever touched.
 ## Install
 
 1. Download
-   [`GoblinPawnStars-1.8.0.zip`](https://github.com/kidseib/goblin-pawn-stars/releases/download/v1.8.0/GoblinPawnStars-1.8.0.zip)
-   from the [v1.8.0 release](https://github.com/kidseib/goblin-pawn-stars/releases/tag/v1.8.0),
+   [`GoblinPawnStars-1.9.0.zip`](https://github.com/kidseib/goblin-pawn-stars/releases/download/v1.9.0/GoblinPawnStars-1.9.0.zip)
+   from the [v1.9.0 release](https://github.com/kidseib/goblin-pawn-stars/releases/tag/v1.9.0),
    or build it with `npm run package`.
 2. Extract it so the folder layout is:
 
@@ -132,19 +132,19 @@ Check it before extracting:
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\GoblinPawnStars-1.8.0.zip -Algorithm SHA256
+Get-FileHash .\GoblinPawnStars-1.9.0.zip -Algorithm SHA256
 ```
 
 ```bash
 # macOS / Linux
-shasum -a 256 GoblinPawnStars-1.8.0.zip
-# or: sha256sum GoblinPawnStars-1.8.0.zip
+shasum -a 256 GoblinPawnStars-1.9.0.zip
+# or: sha256sum GoblinPawnStars-1.9.0.zip
 ```
 
 Compare the result with the
-[`GoblinPawnStars-1.8.0.zip.sha256`](https://github.com/kidseib/goblin-pawn-stars/releases/download/v1.8.0/GoblinPawnStars-1.8.0.zip.sha256)
-attached to the same release: it holds the exact size and SHA-256 of the published
-`GoblinPawnStars-1.8.0.zip`, and the release notes repeat them.
+[`GoblinPawnStars-1.9.0.zip.sha256`](https://github.com/kidseib/goblin-pawn-stars/releases/download/v1.9.0/GoblinPawnStars-1.9.0.zip.sha256)
+attached to the same release: it holds the exact SHA-256 of the published
+`GoblinPawnStars-1.9.0.zip`, and the release notes repeat it.
 
 ---
 
@@ -424,10 +424,10 @@ addon/GoblinPawnStars/
   GoblinPawnStars.toc
   Core/        Bootstrap, Compatibility, Persistence, Journal, Slash
   Data/        Items, Names, Personalities, Upgrades, Employees, Wholesale,
-               MarketEvents, Encounters, Achievements, Deed
+               MarketEvents, Encounters, Achievements, Deed, Board, Curator
   Modules/     Clock, Market, Inventory, Loot, Shop, Wholesaler, Staff, Customers,
                Negotiation, Encounters, Achievements, History, Throughput, Goals,
-               Museum, Regular, Campaign, Sound, Diagnostics
+               Museum, Regular, Campaign, Board, Curator, Sound, Diagnostics
   UI/          Theme, Widgets, Anim, MainFrame, Tour, WelcomeFrame, OptionsPanel,
                MinimapButton, NegotiationFrame, EventFrame, WholesalerFrame
   UI/Tabs/     Dashboard, Deed, Customers, Inventory, Market, Upgrades, Employees,
@@ -446,8 +446,8 @@ npm run package      # builds dist/GoblinPawnStars-<version>.zip
 node tools/sim_30min.js  # optional: 30-minute progression probe + 10-minute idle probe
 ```
 
-The headless harness loads all 64 addon files in TOC order with mocked WoW APIs,
-runs the 95-test diagnostics suite (economy, negotiation invariants, wholesaler, salesperson auto-sales,
+The headless harness loads all 73 addon files in TOC order with mocked WoW APIs,
+runs the 107-test diagnostics suite (economy, negotiation invariants, wholesaler, salesperson auto-sales,
 throughput, encounters, serialization, achievements, expenses, macro-journal
 round-trip/corruption/immediate rebind/deferred franchise commits, the three payments,
 museum donations, Marta and franchise),
@@ -465,8 +465,8 @@ ticks. See `PROGRESS.md` for exactly what was and was not verified.
 
 ## Testing status
 
-* Lua 5.1 syntax check: **passing** (71 files, 22,267 lines).
-* Headless diagnostics suite: **101/101 passing** (the exact count is printed by
+* Lua 5.1 syntax check: **passing** (73 files, 23,113 lines).
+* Headless diagnostics suite: **107/107 passing** (the exact count is printed by
   `npm test`).
 * UI smoke (all tabs, splash modes, guided tour, goal card, options panel, negotiation,
   events, wholesaler window, slash commands) and a simulated hour of play: **passing

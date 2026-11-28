@@ -2,7 +2,8 @@
 
 ## Refinement roadmap (branch `refinement-polish`, branched from `main` @ `41a4da7`)
 
-`main` stays at 1.8.0 until the owner says otherwise. Work lands here first.
+`main` stays at 1.8.0 until the owner says otherwise. Work lands here first, and the
+branch is published as **1.9.0** (tag `v1.9.0`).
 
 ### Done on this branch
 
@@ -89,9 +90,11 @@ Cross Gambling dice, All The Things completion sets, shared leaderboards).
        stock. Rides the existing day clock and market events. *Shipped in iteration 8 as
        the A-board: the player chalks one of two offered lines, it pays on every sale of
        that category and shortens the wait for the next customer.*
-5. [ ] **Weekly Curator's Request** — the museum asks for a themed three-item set;
+5. [x] **Weekly Curator's Request** — the museum asks for a themed three-item set;
        completing it pays a display and a small permanent perk. Bounded completion (3 of 3)
-       is the stickiest collection pattern.
+       is the stickiest collection pattern. *Shipped in iteration 9 as Curator Sable
+       Vexmoth's commission: four themes covering all twelve categories, a real-calendar
+       week, stock-paid slots, +1% offers per finished set up to +3%.*
 6. [ ] **Named rival pawnbroker** — a recurring competitor who outbids at the wholesaler,
        snipes the occasional patron order and keeps a running tally. The leaderboard hook
        that keeps score-based minigames installed.
@@ -159,6 +162,33 @@ credits outside a completed sale.
 - [x] Six new headless tests (101 total) and a UI-smoke attempt for the dashboard row and
       the in-window lift. Both harnesses and the campaign probe re-run: baseline numbers
       unchanged, plus a board-on/board-off probe that measures what chalking does.
+
+### Iteration 9 — the Curator's Request (plan item #5)
+
+- [x] **Data/Curator.lua**: the curator, the four themes (tinkerer / field surgeon /
+      guardroom / cabinet of oddities) that between them cover all twelve stock
+      categories, the quality gate, the standing paid per piece, the completion standing,
+      the perk per finished commission and its cap. Copy is in the curator's voice.
+- [x] **Modules/Curator.lua**: the week is the real calendar week derived from
+      `U.today()` with pure date arithmetic, and the theme is a straight rotation over it,
+      so every theme is seen before any repeats and two players in the same week are asked
+      for the same trio. `Sync()` clears last week's slots on the first read — one integer
+      compare, no timer. Donating consumes one real virtual stock unit (cheapest eligible
+      first, counterfeits refused, exactly like the collection), pays standing and never
+      credits; three of three records a plaque and raises the capped perk.
+- [x] **The perk rides the existing bonus**: `Campaign.OfferBonus()` adds
+      `Curator.Bonus()` beside the museum and Marta bonuses, so it reaches customers
+      through the one path that already exists; the cap keeps it bounded forever.
+- [x] **Deed tab**: a three-slot strip under the collection — the week's theme, progress
+      and days left, one clickable category icon per piece, and a tooltip that lists the
+      trio with what is ready on the shelves. The collection rows tightened from 44 px to
+      42 px to make the room; no card moved and no panel grew.
+- [x] **Save safety**: `db.museum.curator` is `{ week, donated (≤3), done, lastDone }` —
+      additive default, sanitized in `Persist.normalize` (unknown categories dropped, junk
+      week → 0, plaque rebuilt from known fields, count clamped), so an old save gains an
+      empty request and nothing else.
+- [x] Six new headless tests (107 total) and a UI-smoke attempt that clicks the strip,
+      checks the progress line and completes the trio from the real panel.
 
 ### Next up (planned order)
 

@@ -139,7 +139,12 @@ Known issues and next opportunities:
 - Nothing in the addon has been run inside World of Warcraft. That remains true for
   every claim above.
 
-## Current state — v1.8.0
+## Current state — v1.9.0 (branch build) / v1.8.0 (`main`)
+
+**v1.9.0** is the first build published from `refinement-polish` (tag `v1.9.0`, asset
+`GoblinPawnStars-1.9.0.zip` plus its `.sha256`). It carries the A-board and the
+curator's request. `main` still ships 1.8.0 and is untouched; only the owner decides
+when this branch merges.
 
 **v1.8.0** ships the journal payload format described below: the stat, settings and
 market-event sections travel as ordered value arrays, so a played shop with a full
@@ -1041,6 +1046,84 @@ harness-only claims (the mock builds them and asserts the row exists, not that i
 right). The probe cannot play the board as well as a person choosing their best line, so
 +3.6% is a floor-ish sanity number, not a balance proof. Knobs: `Data.BoardTraffic` and each
 placard's `low`/`high` in `Data/Board.lua`.
+
+### Iteration 9 — the Curator's Request (plan item #5)
+
+**What the player does.** Curator Sable Vexmoth posts one commission a week: three pieces,
+one from each of three categories that belong together (ore, a gem and a recipe for the
+tinkerer's shelf; an herb, a flask and cloth for the field surgeon's table; and so on).
+The Deed tab shows it as a strip under the collection — the theme, `1 of 3`, the days
+left, and one clickable category icon per piece with a tooltip that lists the trio and
+what is ready on the shelves. Clicking hands over the *cheapest eligible piece* of that
+category out of the shop's own stock (quality 2+, never a counterfeit — the collection's
+own rule), pays a little standing, and advances the request. Three of three hangs a
+plaque in the collection and starts a small permanent offer bonus.
+
+**Why a themed trio and not a second collection.** The collection is a five-slot set the
+player fills once; it is a checklist. A request is different in three ways that matter: it
+is *time-shaped* (this week, not eventually), it *rotates* (four themes covering all twelve
+categories, so the ask keeps moving), and it asks the shop to **keep** something instead of
+selling it. That is the decision the feature exists to create: a 300-credit gem on the
+shelf today, or a piece of the curator's trio and +1% forever. Nothing is pre-paid and
+nothing is random about the price — the player is choosing between two known values.
+
+**Why the week is a real week.** The rotation is derived from the calendar day the client
+reports, turned into days-since-epoch with pure date arithmetic, and divided by seven. No
+timer, no stored schedule: `Sync()` compares one integer against the saved week and clears
+the slots when it differs, which is the whole expiry rule. Because the theme is
+`week % #themes`, every theme is seen before any repeats and two players in the same week
+are asked for the same trio — the same reasoning that made the A-board deterministic.
+
+**Why stock, never credits.** Every piece leaves through `Inventory.Remove`, so the
+permanent perk is always paid for with something the shop owned and could have sold. The
+donation pays standing (`repPerPiece`, `repOnComplete`) but never credits: a request is not
+a sale, so it must not create gold. The completion bonus rides
+`Campaign.OfferBonus()` — the single path the museum, Marta and prestige already use — and
+is capped at `cap × perCompletion` (+3% at the shipped numbers), so a save kept for a year
+cannot farm offers into a runaway economy.
+
+**What it costs.** Three 20x20 icon frames and one caption built once with the Deed tab;
+refreshing the tab costs one bounded inventory pass per undonated slot (three at most) and
+one `C.Eligible` pass per slot when a tooltip opens. No timer, no `OnUpdate`, no new event,
+no polling, no per-frame work. The collection rows tightened from 44 px to 42 px and the
+strip took the space; no card grew, nothing moved.
+
+**Save safety.** `db.museum.curator` is four fields: `week`, `donated` (at most three
+category keys with a name/icon/quality/at), `done` (an integer) and `lastDone` (the last
+plaque). `Persist.normalize` creates it for old saves, drops slots whose category the data
+does not ask for, clamps the week and count, and rebuilds the plaque from known fields
+only. Nothing else in the save changed.
+
+**Measurement.** The economy is deliberately unchanged, because neither harness donates to
+the curator:
+
+- `sim_30min`: FINAL 1,222 gc / tier 2 / 40 sales / rep 166 / best 290 — identical.
+- Campaign medians: 57:38, 114:04, 180:19, tier 2 37:34, tier 3 88:19, museum 110:52 —
+  identical to the recorded baseline.
+- Export size grew 49 characters (18,655 → 18,704, compact 2,759 → 2,808): the save now
+  carries the request's four fields. That is the whole cost of the feature.
+
+**Tests.** Six new headless tests (107 total): the catalogue and the rotation (four themes,
+three unique slots each, all twelve categories covered exactly once, a theme seen before
+any repeat, the same week always the same trio, days-left in range); a donation consuming
+exactly one unit while paying standing and never credits, the same slot refused twice, a
+piece from another theme refused, a counterfeit refused; three of three completing the
+request, counting one commission, recording a three-piece plaque, paying exactly the data
+value through `Campaign.OfferBonus()` and being capped; expiry (two pieces, the week turns,
+slots cleared, perk kept, the new week accepts a fresh trio); reload through
+`Export`/`Import` plus sanitization of junk and old saves; and the unlock gate (nothing
+offered, nothing accepted, no bonus before the first debt payment, open immediately
+after). `tools/smoke_ui.lua` clicks the real strip, checks the `1/3` progress line, finishes
+the trio from the panel and confirms the strip says `complete` and the bonus moved.
+
+**Known issues / not verified.** No WoW client here: the 20 px category icons at 0.8–1.2 UI
+scale, the strip caption at large fonts, and the tooltip's four-line layout are harness-only
+claims. The rotation is tied to the player's system date, the same property the daily
+request and the A-board already have — a player who moves their clock can reach next week's
+theme early and could farm standing up to the existing 1000 cap; the perk itself stops at
+the cap, so no economy is exposed. The curator has no voice lines beyond the written copy
+and does not appear as a visiting character. Knobs: `Data/Curator.lua` (`perCompletion`,
+`cap`, `repPerPiece`, `repOnComplete`, `minQuality`, the themes and their copy).
 
 ## Notes for the next agent
 

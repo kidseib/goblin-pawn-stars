@@ -4,10 +4,29 @@ All notable changes to Goblin Pawn Stars. Format loosely follows Keep a Changelo
 
 ## [Unreleased]
 
-Development continues on the `refinement-polish` branch; `main` stays at 1.8.0. Nothing
-below is released yet.
+Development continues on the `refinement-polish` branch; `main` stays at 1.8.0 until the
+owner merges. Nothing below is released yet.
+
+## [1.9.0] — 2026-11-28
+
+The first build cut from `refinement-polish`: everything below is in
+`GoblinPawnStars-1.9.0.zip`, and `main` still carries 1.8.0.
 
 ### Added
+
+- **The Curator's Request.** Once a week the museum asks for a themed trio — the
+  tinkerer's shelf wants ore, a gem and a recipe, the field surgeon's table wants an herb,
+  a flask and cloth, and so on through four themes that between them cover all twelve
+  stock categories. Hand over a piece from stock (never gold) and the request advances;
+  three of three turns it into a permanent display in the collection plus a small
+  permanent offer bonus, capped at +3% so it can never be farmed into a runaway economy.
+  Every donated piece still pays standing, so a week the player cannot finish costs
+  nothing but the stock they chose to give. The request is a rotation over the real
+  calendar week — no timer, no polling — it expires with the week, the perk survives, and
+  the save keeps four small fields (`week`, up to three slot entries, a finished-commission
+  count and the last plaque) behind an additive, sanitized default. Handled from the Deed
+  tab as a three-slot strip under the collection, with a tooltip that lists the trio and
+  what is ready on the shelves.
 
 - **The sidewalk A-board.** Each shop day the shop can chalk one advertised line. The
   dashboard's TODAY card offers two lines drawn from what is actually on the shelves —

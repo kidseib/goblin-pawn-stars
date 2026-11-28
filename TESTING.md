@@ -1,4 +1,4 @@
-# Testing Goblin Pawn Stars 1.8.0 in-game
+# Testing Goblin Pawn Stars 1.9.0 in-game
 
 This is the live-client pass for **The Deed**. The headless suite already covers the
 economy and state math; this checklist covers what mocks cannot: real macros,
@@ -11,8 +11,8 @@ scale, and any Lua error.
 ## What is proven, and what is not
 
 Proven, from a clean clone of `main` with `npm ci`, `npm run check`, `npm test` and
-`node tools/sim_30min.js` all exiting 0: the Lua 5.1 parse (61 files, 18,073 lines),
-the TOC, the **67-test headless suite** (including the four macro-journal tests), the
+`node tools/sim_30min.js` all exiting 0: the Lua 5.1 parse (73 files, 23,113 lines),
+the TOC, the **107-test headless suite** (including the four macro-journal tests), the
 UI smoke pass over every tab and overlay, and the scripted 30-minute plus 10-minute
 idle simulation. All of it runs in fengari against mocked WoW APIs.
 
@@ -23,12 +23,12 @@ keep saying so until someone reports back.
 
 ## Before you start
 
-- Install `GoblinPawnStars-1.8.0.zip` from the
-  [v1.8.0 release](https://github.com/kidseib/goblin-pawn-stars/releases/tag/v1.8.0).
+- Install `GoblinPawnStars-1.9.0.zip` from the
+  [v1.9.0 release](https://github.com/kidseib/goblin-pawn-stars/releases/tag/v1.9.0).
   The folder layout must be
   `Interface/AddOns/GoblinPawnStars/GoblinPawnStars.toc`.
-- `/gps version` should report **1.8.0** and interface **16001**.
-- `/gps test` should report **67 passed, 0 failed**. The macro-journal tests skip
+- `/gps version` should report **1.9.0** and interface **16001**.
+- `/gps test` should report **107 passed, 0 failed**. The macro-journal tests skip
   themselves in the live client so they never touch your real macros; the journal is
   tested for real in the cold-restart pass below.
 - Run `/console scriptErrors 1` before testing.
