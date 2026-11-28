@@ -1,8 +1,8 @@
 name: Iteration 9 delivery
 
-# TEMPORARY scaffolding. Each phase is its own step so a failure names itself in the
-# job summary; the last step publishes a report commit, because Actions logs need auth.
-# The final step deletes this workflow and every helper file.
+# TEMPORARY scaffolding. Tags the already-pushed release commit, builds its ZIP and
+# publishes the release. A failure publishes a report commit, because Actions logs
+# need auth. The scaffolding is removed in the next commit.
 
 on:
   push:
@@ -29,23 +29,11 @@ jobs:
         with:
           node-version: 20
 
-      - name: Assemble the prepared patch
-        run: bash .github/scripts/iter9/assemble.sh
-
-      - name: Gate (syntax, TOC, 107 tests, UI smoke)
-        run: bash .github/scripts/iter9/gate.sh
-
-      - name: Benchmarks (30-minute probe, campaign medians)
-        run: bash .github/scripts/iter9/sims.sh
-
-      - name: Commit and push the branch
-        run: bash .github/scripts/iter9/commit.sh
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
 
       - name: Tag and publish the 1.9.0 release
-        run: bash .github/scripts/iter9/publish.sh
-
-      - name: Remove the delivery scaffolding
-        run: bash .github/scripts/iter9/cleanup.sh
+        run: bash .github/scripts/iter9/release.sh
 
       - name: Publish a report if anything above failed
         if: failure()
