@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 mkdir -p .github/scripts/iter9
 exec > >(tee -a .github/scripts/iter9/live.log) 2>&1
+git config user.name "kidseib"
+git config user.email "kidseib@users.noreply.github.com"
 
 echo "head=$(git rev-parse HEAD)"
 TARGET="$(git log --format='%H%x09%s' -40 | awk -F'\t' '$2 ~ /^release: v1\.9\.0/{print $1; exit}')"
