@@ -3691,6 +3691,274 @@ function D.Run()
         end)
     end)
 
+    -----------------------------------------------------------------------
+    -- The Curator's Request (plan item #5)
+    -----------------------------------------------------------------------
+
+    local function stockFor(theme, quality)
+        for index, slot in ipairs(theme.slots or {}) do
+            ns.Inventory.Add({
+                id = 7200 + index,
+                name = "Curator Piece " .. tostring(index) .. " " .. tostring(slot.category),
+                quality = quality or 2,
+                ilvl = 24,
+                classID = 15, subclassID = 0,
+                category = slot.category,
+                value = 140 + index * 10,
+            })
+        end
+    end
+
+    test("the curator asks for a coherent trio that rotates every week", function()
+        local data = ns.Data.Curator
+        expect(type(data) == "table" and #data.themes >= 4, "expected at least four curator themes")
+        local seen, themes = {}, {}
+        for _, theme in ipairs(data.themes) do
+            expect(type(theme.key) == "string" and not themes[theme.key],
+                "a curator theme has no unique key")
+            themes[theme.key] = true
+            expect(type(theme.name) == "string" and type(theme.blurb) == "string",
+                "a curator theme is missing its copy")
+            expectEqual(#(theme.slots or {}), 3, "a curator theme must ask for three pieces")
+            for _, slot in ipairs(theme.slots) do
+                expect(ns.Data.CategoryIcons[slot.category],
+                    "a curator slot asks for an unknown category: " .. tostring(slot.category))
+                expect(not seen[slot.category], "a category is asked for by two themes")
+                expect(type(slot.label) == "string" and type(slot.note) == "string",
+                    "a curator slot is missing its label")
+                seen[slot.category] = true
+            end
+        end
+        local count = 0
+        for _, _ in pairs(seen) do count = count + 1 end
+        expectEqual(count, 12, "the themes do not cover every stock category")
+        expect((data.minQuality or 0) >= 2, "the request must ask for quality 2 or better")
+        expect((data.cap or 0) >= 1 and (data.perCompletion or 0) > 0,
+            "the commission perk must be positive and capped")
+
+        -- The rotation is a cycle: every theme is seen before any repeats, and
+        -- the same week always asks for the same trio.
+        local week = ns.Curator.Week()
+        local current = ns.Curator.Theme(week)
+        expect(current, "no theme for this week")
+        local visited, distinct = {}, 0
+        for offset = 0, #data.themes - 1 do
+            local theme = ns.Curator.Theme(week + offset)
+            expect(theme, "the rotation ran out of themes")
+            if not visited[theme.key] then distinct = distinct + 1 end
+            visited[theme.key] = true
+        end
+        expectEqual(distinct, #data.themes, "the rotation repeated itself before seeing every theme")
+        expectEqual(ns.Curator.Theme(week + #data.themes).key, current.key,
+            "the rotation did not come back around")
+        expectEqual(ns.Curator.Theme(week).key, current.key, "the same week asked for two different themes")
+        local left = ns.Curator.DaysLeft()
+        expect(left >= 0 and left < (data.weekDays or 7), "days left is outside the week")
+    end)
+
+    test("a curator piece leaves stock and pays standing, never credits", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            local slot = theme.slots[1]
+            local key = slot.category
+            local beforeStock = ns.Inventory.Count()
+            local beforeCredits = scratch.credits
+            local beforeRep = scratch.reputation or 0
+            expect(not ns.Curator.Donated(key), "the request started already filled")
+
+            local ok, record = ns.Curator.Donate(key)
+            expect(ok, "donating a wanted piece failed: " .. tostring(record))
+            expectEqual(ns.Inventory.Count(), beforeStock - 1, "the donation did not consume stock")
+            expectEqual(scratch.credits, beforeCredits, "the donation created credits")
+            expect((scratch.reputation or 0) > beforeRep, "the donation paid no standing")
+            expect(ns.Curator.Donated(key), "the slot did not record the piece")
+            expectEqual(ns.Curator.Count(), 1, "the request count did not advance")
+            expectEqual(ns.Curator.Donate(key), false, "the same slot was filled twice")
+
+            -- A piece from another theme is not what this week asks for.
+            local foreign
+            for _, other in ipairs(ns.Data.Curator.themes) do
+                if other.key ~= theme.key then foreign = other.slots[1].category end
+            end
+            ns.Inventory.Add({
+                id = 7299, name = "A Piece Nobody Asked For", quality = 2, ilvl = 24,
+                classID = 15, subclassID = 0, category = foreign, value = 200,
+            })
+            local refused, why = ns.Curator.Donate(foreign)
+            expectEqual(refused, false, "the curator accepted a piece it did not ask for")
+            expect(type(why) == "string" and why:find("not asking for that", 1, true),
+                "the refusal does not say why: " .. tostring(why))
+
+            -- A counterfeit is never museum material, exactly as the collection
+            -- itself refuses one.
+            scratch.inventory = {}
+            ns.Inventory.Add({
+                id = 7298, name = "A Very Convincing Copy", quality = 2, ilvl = 24,
+                classID = 15, subclassID = 0, category = theme.slots[2].category,
+                value = 300,
+            }, { counterfeit = true })
+            expectEqual(ns.Curator.Donate(theme.slots[2].category), false,
+                "a counterfeit filled a curator slot")
+        end)
+    end)
+
+    test("three curator pieces complete the request and pay the perk once", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            local beforeBonus = ns.Campaign.OfferBonus()
+            for _, slot in ipairs(theme.slots) do
+                local ok = ns.Curator.Donate(slot.category)
+                expect(ok, "donating " .. tostring(slot.category) .. " failed")
+            end
+            expect(ns.Curator.Completed(), "the request did not complete at three of three")
+            expectEqual(ns.Curator.Done(), 1, "the finished commission was not counted")
+            local plaque = ns.Curator.LastDone()
+            expect(plaque and plaque.theme == theme.key, "the display was not recorded")
+            expectEqual(#(plaque.pieces or {}), 3, "the display does not name three pieces")
+
+            local per = ns.Data.Curator.perCompletion
+            expect(math.abs(ns.Curator.Bonus() - per) < 1e-9, "the perk is not the data value")
+            expect(math.abs(ns.Campaign.OfferBonus() - (beforeBonus + per)) < 1e-9,
+                "the curator perk never reached customer offers")
+            expectEqual(ns.Curator.Donate(theme.slots[1].category), false,
+                "a completed request accepted another piece")
+
+            -- The perk stops at the cap: a save kept for a year cannot farm it.
+            ns.Curator.State().done = 99
+            local cap = ns.Data.Curator.cap
+            expect(math.abs(ns.Curator.Bonus() - cap * per) < 1e-9, "the perk was not capped")
+            expect(ns.Campaign.OfferBonus() <= 1, "the offer bonus left the economy")
+            ns.Curator.State().done = 1
+        end)
+    end)
+
+    test("a curator request expires with the week and keeps what it paid", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            expect(ns.Curator.Donate(theme.slots[1].category), "first piece failed")
+            expect(ns.Curator.Donate(theme.slots[2].category), "second piece failed")
+            expectEqual(ns.Curator.Count(), 2, "two pieces were not counted")
+            local bonus = ns.Curator.Bonus()
+
+            -- A save made last week: the first read starts a fresh request.
+            local record = ns.Curator.State()
+            record.week = record.week - 1
+            expectEqual(ns.Curator.Count(), 0, "last week's pieces still count")
+            expectEqual(ns.Curator.Donated(theme.slots[1].category), nil,
+                "last week's donation survived the turn of the week")
+            expectEqual(next(record.donated), nil, "the old slots were not cleared")
+            expect(math.abs(ns.Curator.Bonus() - bonus) < 1e-9,
+                "the turn of the week cost the earned perk")
+            expectEqual(ns.Curator.Done(), 0, "an unfinished request counted as a commission")
+
+            -- The new week asks for a fresh trio and accepts it.
+            local fresh = ns.Curator.Theme()
+            stockFor(fresh)
+            for _, slot in ipairs(fresh.slots) do
+                expect(ns.Curator.Donate(slot.category), "the fresh request refused " .. slot.category)
+            end
+            expect(ns.Curator.Completed(), "the fresh request did not complete")
+            expectEqual(ns.Curator.Done(), 1, "the fresh commission was not counted")
+        end)
+    end)
+
+    test("a curator request reloads from a save and junk state is cleaned", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            local key = theme.slots[1].category
+            expect(ns.Curator.Donate(key), "the donation failed")
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            expectEqual(ns.Curator.Count(), 1, "the request did not survive the reload")
+            expect(ns.Curator.Donated(key), "the donated slot was lost in the save")
+            local restored = ns.DB.Get().museum.curator
+            expect(restored and restored.week == ns.Curator.Week(), "the saved request lost its week")
+            expectEqual(restored.done, 0, "a saved request invented a commission")
+
+            -- Edited saves: unknown slots go, known ones stay, junk plaque goes.
+            local junk = ns.DB.Normalize({ museum = { curator = {
+                week = "nonsense", done = -5,
+                donated = { nothing = { name = "x" }, mystery = { name = "y" } },
+                lastDone = { theme = "nonsense", pieces = { 1, 2, 3 } },
+            } } })
+            expectEqual(junk.museum.curator.week, 0, "a junk week was kept")
+            expectEqual(junk.museum.curator.done, 0, "a negative count was kept")
+            expectEqual(junk.museum.curator.donated.nothing, nil, "an unknown slot survived")
+            expectEqual(junk.museum.curator.lastDone, nil, "a junk display survived")
+
+            local good = ns.DB.Normalize({ museum = { curator = {
+                week = 12, done = 2,
+                donated = { [key] = { name = "A Real Piece", quality = 3, at = 5 } },
+                lastDone = { theme = theme.key, week = 11, pieces = { "One", "Two", "Three" } },
+            } } })
+            expectEqual(good.museum.curator.week, 12, "a valid week was dropped")
+            expectEqual(good.museum.curator.done, 2, "a valid count was dropped")
+            expect(good.museum.curator.donated[key], "a valid slot was dropped")
+            expectEqual(good.museum.curator.donated[key].name, "A Real Piece", "the piece name was lost")
+            expect(good.museum.curator.lastDone and good.museum.curator.lastDone.theme == theme.key,
+                "a valid display was dropped")
+
+            -- Saves older than this feature gain an empty request, nothing more.
+            local old = ns.DB.Normalize({ museum = { unlocked = true } })
+            expect(old.museum.curator and old.museum.curator.week == 0,
+                "an old save did not gain an empty request")
+            expectEqual(old.museum.curator.done, 0, "an old save invented commissions")
+            expectEqual(next(old.museum.curator.donated), nil, "an old save invented donations")
+        end)
+    end)
+
+    test("the curator stays shut until the first debt payment", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            scratch.campaign.payments = 0
+            scratch.museum.unlocked = false
+            scratch.museum.completed = false
+            scratch.regular.unlocked = false
+            stockFor(theme)
+        end, function(scratch)
+            expectEqual(ns.Curator.Unlocked(), false, "the curator opened before the first payment")
+            local ok, why = ns.Curator.Donate(theme.slots[1].category)
+            expectEqual(ok, false, "a locked curator accepted a piece")
+            expect(type(why) == "string" and why:find("first debt payment", 1, true),
+                "the refusal does not say why: " .. tostring(why))
+            for _, slot in ipairs(ns.Curator.Slots()) do
+                expectEqual(slot.donated, nil, "a locked request recorded a donation")
+                expectEqual(slot.ready, nil, "a locked request offered a piece")
+            end
+            expectEqual(ns.Curator.Bonus(), 0, "a locked curator paid a bonus")
+
+            scratch.credits = 40000
+            expect(ns.Campaign.Pay(), "the first payment failed")
+            expect(ns.Curator.Unlocked(), "the curator did not open after the first payment")
+        end)
+    end)
+
     return results
 end
 

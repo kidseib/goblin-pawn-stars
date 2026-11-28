@@ -120,9 +120,9 @@ ns.UI.Tabs.deed = {
         ui.museumButtons = {}
         for index, slot in ipairs(ns.Data.Museum.slots) do
             local row = W.Create(museum, "Frame")
-            row:SetPoint("TOPLEFT", 10, -48 - (index - 1) * 44)
-            row:SetPoint("TOPRIGHT", -10, -48 - (index - 1) * 44)
-            row:SetHeight(40)
+            row:SetPoint("TOPLEFT", 10, -44 - (index - 1) * 42)
+            row:SetPoint("TOPRIGHT", -10, -44 - (index - 1) * 42)
+            row:SetHeight(38)
 
             local icon = W.Icon(row, 24, slot.icon)
             icon:SetPoint("LEFT", 0, 0)
@@ -153,6 +153,81 @@ ns.UI.Tabs.deed = {
 
             ui.museumRows[index] = { label = label, status = status }
             ui.museumButtons[index] = button
+        end
+
+        -------------------------------------------------------------------
+        -- The curator's weekly request, as a strip under the collection.
+        -- Three icon slots, one per piece: clicking one hands that piece over.
+        -------------------------------------------------------------------
+        local curator = ns.Data.Curator
+
+        local function curatorTip(owner)
+            if not owner or not GameTooltip then return end
+            owner:EnableMouse(true)
+            owner:SetScript("OnEnter", function(self)
+                local theme = ns.Curator.Theme()
+                if not theme then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:SetText(string.format("%s asks for %s",
+                    curator.name or "The curator", theme.name or "a set"), 0.94, 0.78, 0.33)
+                GameTooltip:AddLine(theme.blurb or "", 0.91, 0.85, 0.69, true)
+                for index, slot in ipairs(theme.slots or {}) do
+                    local donated = ns.Curator.Donated(slot.category)
+                    local ready = ns.Curator.Eligible(slot.category)
+                    local state
+                    if donated then
+                        state = "filled — " .. tostring(donated.name or "donated")
+                    elseif not ns.Curator.Unlocked() then
+                        state = slot.note or slot.category
+                    elseif ready then
+                        state = "ready to hand over: " .. tostring(ready.name)
+                    else
+                        state = (slot.note or slot.category) .. " — not in stock"
+                    end
+                    GameTooltip:AddLine(string.format("%d. %s", index, slot.label or slot.category),
+                        0.91, 0.85, 0.69)
+                    GameTooltip:AddLine("    " .. state, 0.62, 0.58, 0.47, true)
+                end
+                if ns.Curator.Completed() then
+                    GameTooltip:AddLine("This week's request is filled. The curator posts a new one next week.",
+                        0.4, 0.9, 0.4, true)
+                else
+                    GameTooltip:AddLine(string.format("%d of %d pieces · %d day%s left this week · %s",
+                        ns.Curator.Count(), ns.Curator.Total(), ns.Curator.DaysLeft() + 1,
+                        ns.Curator.DaysLeft() == 0 and "" or "s", ns.Curator.PerkText()),
+                        0.85, 0.82, 0.7, true)
+                end
+                GameTooltip:AddLine("A finished request hangs in the collection forever.",
+                    0.62, 0.58, 0.47, true)
+                GameTooltip:Show()
+            end)
+            owner:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        end
+
+        ui.curatorCaption = W.Text(museum, "", 9, T.colors.goldDim)
+        ui.curatorCaption:SetPoint("TOPLEFT", 12, -256)
+        ui.curatorCaption:SetPoint("TOPRIGHT", -90, -256)
+        curatorTip(ui.curatorCaption)
+
+        ui.curatorButtons = {}
+        for index = 1, 3 do
+            local button = W.Icon(museum, 20, "Interface\\Icons\\INV_Misc_QuestionMark")
+            button:SetPoint("BOTTOMRIGHT", -12 - (3 - index) * 24, 8)
+            curatorTip(button)
+            button:SetScript("OnClick", function(self)
+                local key = self.slotKey
+                if not key then return end
+                local ok, record, completed = ns.Curator.Donate(key)
+                if not ok then
+                    if ns.UI and ns.UI.Toast then ns.UI.Toast(tostring(record)) end
+                    return
+                end
+                if ns.UI and ns.UI.Toast and not completed then
+                    ns.UI.Toast("Gave " .. tostring(record.name) .. " to the curator.")
+                end
+                if ns.UI and ns.UI.Refresh then ns.UI.Refresh() end
+            end)
+            ui.curatorButtons[index] = button
         end
 
         -------------------------------------------------------------------
@@ -329,6 +404,41 @@ ns.UI.Tabs.deed = {
                 end
             end
 
+            -- Curator's request
+            local curatorTheme = ns.Curator.Theme()
+            local curatorOpen = ns.Curator.Unlocked()
+            local curatorSlots = ns.Curator.Slots()
+            if not curatorOpen then
+                ui.curatorCaption:SetText("CURATOR · opens with the first paid note")
+            elseif not curatorTheme then
+                ui.curatorCaption:SetText("CURATOR · no request posted")
+            elseif ns.Curator.Completed() then
+                ui.curatorCaption:SetText(string.format("CURATOR · %s · complete", curatorTheme.name))
+            else
+                ui.curatorCaption:SetText(string.format("CURATOR · %s · %d/%d · %dd left",
+                    curatorTheme.name, ns.Curator.Count(), ns.Curator.Total(),
+                    ns.Curator.DaysLeft() + 1))
+            end
+            for index, button in ipairs(ui.curatorButtons) do
+                local slot = curatorSlots[index]
+                if not slot then
+                    button.slotKey = nil
+                    button:SetAlpha(0.25)
+                else
+                    button.slotKey = slot.key
+                    button:SetIcon(slot.icon)
+                    if slot.donated then
+                        button:SetAlpha(0.45)
+                    elseif not curatorOpen then
+                        button:SetAlpha(0.3)
+                    elseif slot.ready then
+                        button:SetAlpha(1)
+                    else
+                        button:SetAlpha(0.65)
+                    end
+                end
+            end
+
             -- Marta
             ui.regularName:SetText(ns.Data.Regular.name)
             ui.regularRole:SetText(string.format("%s · %s", ns.Data.Regular.occupation, ns.Data.Regular.race))
@@ -366,6 +476,10 @@ ns.UI.Tabs.deed = {
             }
             if ns.Museum.Completed() then parts[#parts + 1] = "Museum +5%" end
             if ns.Regular.Done() then parts[#parts + 1] = "Marta +3%" end
+            local curatorBonus = ns.Curator.Bonus()
+            if curatorBonus > 0 then
+                parts[#parts + 1] = string.format("Curator +%d%%", math.floor(curatorBonus * 100 + 0.5))
+            end
             parts[#parts + 1] = string.format("Total +%d%%", math.floor(bonus * 100))
             ui.prestige:SetText(table.concat(parts, " · "))
         end

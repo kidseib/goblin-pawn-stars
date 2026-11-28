@@ -765,6 +765,65 @@ function __smoke()
         UI.Refresh()
     end)
 
+    attempt("the curator's request is handed over from the deed tab", function()
+        local UI = __NS.UI
+        local db = __NS.DB.Get()
+        local savedInventory = db.inventory
+        db.campaign.payments = 1
+        db.museum.unlocked = true
+        db.museum.curator = { week = 0, donated = {}, done = 0 }
+        db.inventory = {}
+
+        local theme = __NS.Curator.Theme()
+        for index, slot in ipairs(theme.slots) do
+            __NS.Inventory.Add({ id = 7300 + index, name = "Curator Smoke Piece " .. index,
+                quality = 2, ilvl = 24, classID = 15, subclassID = 0,
+                category = slot.category, value = 120 })
+        end
+
+        UI.Open()
+        UI.ShowTab("deed")
+        local def = UI.Tabs.deed
+        assert(def and def.api and def.api.Refresh, "the deed tab did not build")
+        def.api.Refresh()
+
+        local buttons = def.api.curatorButtons or {}
+        assert(#buttons == 3, "the curator strip does not show three slots")
+        assert(def.api.curatorCaption and def.api.curatorCaption:IsShown(),
+            "the curator strip caption is hidden")
+        local caption = def.api.curatorCaption:GetText() or ""
+        assert(caption:find("CURATOR", 1, true), "the curator strip says nothing: " .. caption)
+        assert(caption:find(theme.name, 1, true),
+            "the strip does not name this week's request: " .. caption)
+
+        local first = buttons[1]
+        assert(type(first.slotKey) == "string", "the first curator slot has no category")
+        assert(first:GetScript("OnEnter") ~= nil, "a curator slot has no tooltip")
+        assert(first:GetScript("OnClick") ~= nil, "a curator slot is not clickable")
+
+        local credits = db.credits
+        first:GetScript("OnClick")(first)
+        assert(__NS.Curator.Donated(first.slotKey), "clicking a curator slot donated nothing")
+        assert(db.credits == credits, "the curator donation created credits")
+        def.api.Refresh()
+        local progress = def.api.curatorCaption:GetText() or ""
+        assert(progress:find("1/3", 1, true), "the strip does not show the one piece it has: " .. progress)
+
+        for index = 2, 3 do
+            local button = buttons[index]
+            button:GetScript("OnClick")(button)
+        end
+        assert(__NS.Curator.Completed(), "the request did not complete from the panel")
+        def.api.Refresh()
+        assert((def.api.curatorCaption:GetText() or ""):find("complete", 1, true),
+            "the panel does not say the request is filled")
+        assert(__NS.Curator.Bonus() >= __NS.Data.Curator.perCompletion - 1e-9,
+            "the finished request paid no offer bonus")
+
+        db.inventory = savedInventory
+        UI.Refresh()
+    end)
+
     attempt("title bar announces a pending special order", function()
         local db = __NS.DB.Get()
         local UI = __NS.UI

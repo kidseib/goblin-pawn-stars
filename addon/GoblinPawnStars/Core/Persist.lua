@@ -128,6 +128,9 @@ local function defaults()
             donated = {},
             completed = false,
             unlocked = false,
+            -- The curator's weekly request: the week it belongs to, at most three
+            -- filled slots, the finished-commission count and the last plaque.
+            curator = { week = 0, donated = {}, done = 0 },
         },
         regular = {
             visits = 0,
@@ -342,6 +345,52 @@ local function normalize(db)
     db.prestige.franchises = math.max(0, math.floor(tonumber(db.prestige.franchises) or 0))
     db.museum.completed = db.museum.completed and true or false
     db.museum.unlocked = db.museum.unlocked and true or false
+    --[[ The curator's request is four fields and nothing else. Slots that are
+         not categories the data asks for are dropped, a junk week becomes 0
+         (which simply means "the next read starts a fresh request"), and the
+         plaque is rebuilt from known fields only. An old save gains the table
+         with nothing filled, so it loads exactly as it saved. ]]
+    local curator = db.museum.curator
+    if type(curator) ~= "table" then
+        curator = { week = 0, donated = {}, done = 0 }
+        db.museum.curator = curator
+    end
+    curator.week = math.max(0, math.floor(tonumber(curator.week) or 0))
+    curator.done = U.clamp(math.floor(tonumber(curator.done) or 0), 0, 1000)
+    local donatedSlots = {}
+    if type(curator.donated) == "table" then
+        for key, entry in pairs(curator.donated) do
+            local known = ns.Data and ns.Data.CuratorCategories
+            if known and known[key] and type(entry) == "table" then
+                donatedSlots[key] = {
+                    name = type(entry.name) == "string" and entry.name:sub(1, 80) or nil,
+                    icon = type(entry.icon) == "string" and entry.icon or nil,
+                    quality = U.clamp(math.floor(tonumber(entry.quality) or 1), 1, 6),
+                    at = math.max(0, math.floor(tonumber(entry.at) or 0)),
+                }
+            end
+        end
+    end
+    curator.donated = donatedSlots
+    local plaque = curator.lastDone
+    local themesByKey = ns.Data and ns.Data.CuratorByKey
+    if type(plaque) == "table" and type(plaque.theme) == "string"
+        and themesByKey and themesByKey[plaque.theme] then
+        local pieces = {}
+        if type(plaque.pieces) == "table" then
+            for index = 1, 3 do
+                local piece = plaque.pieces[index]
+                if type(piece) == "string" then pieces[index] = piece:sub(1, 80) end
+            end
+        end
+        curator.lastDone = {
+            theme = plaque.theme,
+            week = math.max(0, math.floor(tonumber(plaque.week) or 0)),
+            pieces = pieces,
+        }
+    else
+        curator.lastDone = nil
+    end
     db.regular.visits = U.clamp(math.floor(tonumber(db.regular.visits) or 0), 0, 3)
     db.regular.done = db.regular.done and true or false
     db.regular.unlocked = db.regular.unlocked and true or (db.campaign.payments > 0)

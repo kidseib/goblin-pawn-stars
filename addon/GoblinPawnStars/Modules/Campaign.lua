@@ -75,6 +75,9 @@ function C.OfferBonus()
     local bonus = (db.prestige and (db.prestige.level or 0) or 0) * 0.05
     if ns.Museum and ns.Museum.Completed() then bonus = bonus + (ns.Museum.Bonus() or 0) end
     if ns.Regular and ns.Regular.Done() then bonus = bonus + (ns.Regular.Bonus() or 0) end
+    -- Finished curator commissions are capped in Data/Curator, so this can never
+    -- grow with playtime; it simply sits alongside the museum's own bonus.
+    if ns.Curator then bonus = bonus + (ns.Curator.Bonus() or 0) end
     return math.min(1.0, bonus)
 end
 
