@@ -76,6 +76,28 @@ end
     window and the roll must never disagree: that is the worst bug this
     minigame can have.
 --------------------------------------------------------------------------- ]]
+--[[ Wager terms memo -------------------------------------------------------
+    The window refreshes once a second while it is open, and it asks for the
+    wager every time. The terms only change when the customer does, so the last
+    answer is kept in one small table keyed on the four values that decide it.
+    Repeats cost three comparisons and no allocation; a new customer, a raised
+    offer or a spent wager all miss the memo and recompute.
+--------------------------------------------------------------------------- ]]
+local wagerMemo = {}
+local function wagerFor(customer)
+    local id = customer.id
+    local offer = customer.offer
+    local maxPay = customer.maxPay
+    local gambled = customer.gambled and true or false
+    if wagerMemo.id == id and wagerMemo.offer == offer
+        and wagerMemo.maxPay == maxPay and wagerMemo.gambled == gambled then
+        return wagerMemo.terms
+    end
+    wagerMemo.id, wagerMemo.offer, wagerMemo.maxPay, wagerMemo.gambled = id, offer, maxPay, gambled
+    wagerMemo.terms = ns.Gamble.Terms(customer)
+    return wagerMemo.terms
+end
+
 function N.Odds(amount)
     local customer = N.Active()
     local record = N.Item()
@@ -144,7 +166,17 @@ end
 -- Sale completion
 ---------------------------------------------------------------------------
 
-local function completeSale(price, method)
+-- `cleanDeal` is the session streak's one-shot perk: a fraction the customer
+-- rounds the agreed price up by. It only ever applies to a sale that is already
+-- happening (the unit still leaves through Inventory.Remove), it is spent on the
+-- next landed counter and it cannot be banked across a reload, so the money it
+-- adds is bounded by one sale in every five good haggles.
+-- `label` overrides the ledger's description of the method for the odd case
+-- that is still a sale but is not one of the four regular routes (the wager).
+-- `label` renames the sale in the history detail. `flat` settles at exactly the
+-- quoted price: the daily request is still satisfied, but its bonus does not
+-- inflate a figure the player was shown before they agreed to it.
+local function completeSale(price, method, cleanDeal, label, flat)
     local db = DB.Get()
     local customer = db.shop.current
     if not customer then return nil end
@@ -162,11 +194,17 @@ local function completeSale(price, method)
     local requestBonus = 0
     local request = ns.Shop.DailyRequest()
     if request and not request.fulfilled and request.category == record.category then
-        requestBonus = request.bonus or 0
+        if not flat then requestBonus = request.bonus or 0 end
         request.fulfilled = true
     end
 
-    local bonusAdjustedPrice = price * (1 + requestBonus)
+    -- The sidewalk board: the shop advertised this category all day, so every
+    -- sale of it pays the placard's lift. A flat settlement (the wager) keeps the
+    -- figure it quoted and ignores the board like it ignores the request.
+    local boardBonus = 0
+    if not flat and ns.Board then boardBonus = ns.Board.Bonus(record) or 0 end
+
+    local bonusAdjustedPrice = price * (1 + requestBonus + boardBonus + (tonumber(cleanDeal) or 0))
     price = math.max(1, U.floor(method == "questsale" and bonusAdjustedPrice / 3 or bonusAdjustedPrice))
 
     ns.Inventory.Remove(customer.itemUid, 1)
@@ -177,6 +215,8 @@ local function completeSale(price, method)
     local beforeCredits = db.credits or 0
     db.credits = beforeCredits + price
     price = db.credits - beforeCredits
+    -- The one place a regular is born: a completed sale near their own ceiling.
+    if ns.Regulars then ns.Regulars.Remember(customer, price) end
     db.stats.earned = (db.stats.earned or 0) + price
     db.stats.revenue = (db.stats.revenue or 0) + price
     db.stats.sales = (db.stats.sales or 0) + 1
@@ -217,17 +257,31 @@ local function completeSale(price, method)
         ns.Regular.OnServed(customer)
     end
 
+    local how = label
+    if not how then
+        if method == "counter" then
+            how = cleanDeal and "counteroffer · clean deal" or "counteroffer"
+        elseif method == "questsale" then
+            how = "questing auto-sale"
+        elseif method == "autosale" then
+            how = "salesperson sale"
+        else
+            how = "accepted offer"
+        end
+    end
+
+    local tags = {}
+    if requestBonus > 0 then tags[#tags + 1] = "daily request bonus" end
+    if boardBonus > 0 then tags[#tags + 1] = "A-board bonus" end
+
     ns.History.Add({
         kind = "sale",
         text = string.format("%s bought %s", customer.name, itemName),
         amount = price,
         icon = record.icon,
-        detail = string.format("Market value %s · %s %s",
-            U.comma(baseValue),
-            method == "counter" and "counteroffer"
-                or (method == "questsale" and "questing auto-sale")
-                or (method == "autosale" and "salesperson sale" or "accepted offer"),
-            requestBonus > 0 and "(daily request bonus)" or ""),
+        detail = string.format("Market value %s · %s%s",
+            U.comma(baseValue), how,
+            #tags > 0 and (" (" .. table.concat(tags, ", ") .. ")") or ""),
     })
 
     if ns.Sound then ns.Sound.Play("coin") end
@@ -286,9 +340,8 @@ function N.Accept()
     if not customer then return false, "Nobody is at the counter." end
     local price = completeSale(customer.offer, "accept")
     if not price then return false, "That item is no longer in stock." end
-    local line = ns.Data.PersonalityLine(N.Personality(), "accept", {
-        price = U.comma(price),
-    })
+    local line = ns.Data.Dialogue.Line(customer, "accept", { price = U.comma(price) })
+    customer.dialogue = line
     ns.Customers.RecordVisit(customer, "sale", line)
     return true, { result = "sold", price = price, dialogue = line }
 end
@@ -299,7 +352,10 @@ function N.Reject()
     if not customer then return false, "Nobody is at the counter." end
 
     db.stats.rejected = (db.stats.rejected or 0) + 1
-    local line = ns.Customers.LeaveDialogue(customer, "leave")
+    local line = ns.Customers.LeaveDialogue(customer, "leave", {
+        furious = (tonumber(customer.patience) or 0) <= 0,
+    })
+    customer.dialogue = line
     endVisit(customer, "rejected", line)
     if ns.Sound then ns.Sound.Play("reject") end
     return true, { result = "rejected", dialogue = line }
@@ -335,7 +391,8 @@ function N.Counter(amount)
 
     -- Absurd demands insult the customer and end the conversation.
     if odds and odds.kind == "insult" then
-        local line = ns.Customers.LeaveDialogue(customer, "leave")
+        local line = ns.Customers.LeaveDialogue(customer, "leave", { insult = true })
+        customer.dialogue = line
         db.stats.counterFail = (db.stats.counterFail or 0) + 1
         endVisit(customer, "insulted", line)
         if ns.Sound then ns.Sound.Play("reject") end
@@ -344,18 +401,33 @@ function N.Counter(amount)
 
     if odds and odds.kind == "reach" then
         if U.chance(odds.chance) then
-            local price = completeSale(amount, "counter")
+            -- Spend the clean deal only if the sale really completes. The streak
+            -- then starts again from this win, so the perk is never re-armed by
+            -- the same sale that spent it.
+            local cleanBonus = ns.Streak.Armed() and ns.Streak.Bonus() or 0
+            local price = completeSale(amount, "counter", cleanBonus > 0 and cleanBonus or nil)
             if not price then return false, "That item is no longer in stock." end
-            local line = ns.Data.PersonalityLine(personality, "accept", { price = U.comma(price) })
+            if cleanBonus > 0 then
+                ns.Streak.Consume()
+                ns.Shop.AddReputation(tonumber(ns.Data.Streak and ns.Data.Streak.perkRep) or 2)
+            end
+            ns.Streak.Hit()
+            local line = ns.Data.Dialogue.Line(customer, "accept",
+                { price = U.comma(price) }, { counter = true })
+            customer.dialogue = line
             ns.Customers.RecordVisit(customer, "sale", line)
-            return true, response("accepted", line, { price = price })
+            return true, response("accepted", line,
+                { price = price, cleanDeal = cleanBonus > 0 and cleanBonus or nil })
         end
 
+        -- A botched counter ends the hot hand but keeps any armed perk.
+        ns.Streak.Miss()
         customer.patience = math.max(0, (customer.patience or 0) - 1)
         db.stats.counterFail = (db.stats.counterFail or 0) + 1
 
         if customer.patience <= 0 then
-            local line = ns.Customers.LeaveDialogue(customer, "leave")
+            local line = ns.Customers.LeaveDialogue(customer, "leave", { furious = true })
+            customer.dialogue = line
             endVisit(customer, "walked", line)
             if ns.Sound then ns.Sound.Play("reject") end
             return true, response("left", line, { price = 0 })
@@ -366,14 +438,23 @@ function N.Counter(amount)
         customer.offer = math.min(maxPay, math.max(customer.offer or 0, raised))
 
         if customer.offer >= amount then
-            local price = completeSale(customer.offer, "counter")
+            local cleanBonus = ns.Streak.Armed() and ns.Streak.Bonus() or 0
+            local price = completeSale(customer.offer, "counter", cleanBonus > 0 and cleanBonus or nil)
             if not price then return false, "That item is no longer in stock." end
-            local line = ns.Data.PersonalityLine(personality, "accept", { price = U.comma(price) })
+            if cleanBonus > 0 then
+                ns.Streak.Consume()
+                ns.Shop.AddReputation(tonumber(ns.Data.Streak and ns.Data.Streak.perkRep) or 2)
+            end
+            ns.Streak.Hit()
+            local line = ns.Data.Dialogue.Line(customer, "accept",
+                { price = U.comma(price) }, { counter = true })
+            customer.dialogue = line
             ns.Customers.RecordVisit(customer, "sale", line)
-            return true, response("accepted", line, { price = price })
+            return true, response("accepted", line,
+                { price = price, cleanDeal = cleanBonus > 0 and cleanBonus or nil })
         end
 
-        local line = ns.Data.PersonalityLine(personality, "refuse", {
+        local line = ns.Data.Dialogue.Line(customer, "refuse", {
             counter = U.comma(amount),
         })
         customer.dialogue = line
@@ -381,6 +462,7 @@ function N.Counter(amount)
     end
 
     -- Above the hidden ceiling: they push back once, then can walk away.
+    ns.Streak.Miss()
     customer.patience = math.max(0, (customer.patience or 0) - 1)
     db.stats.counterFail = (db.stats.counterFail or 0) + 1
 
@@ -392,10 +474,57 @@ function N.Counter(amount)
     end
 
     customer.offer = math.min(maxPay, U.round((customer.offer or 0) * 1.08, 5))
-    local line = ns.Data.PersonalityLine(personality, "refuse", { counter = U.comma(amount) })
+    local line = ns.Data.Dialogue.Line(customer, "refuse",
+        { counter = U.comma(amount) }, { over = true })
     customer.dialogue = line
     if ns.Sound then ns.Sound.Play("reject") end
     return true, response("declined", line, { price = 0 })
+end
+
+--[[ Double or nothing ------------------------------------------------------
+    A desperate buyer bets their own purse: win and they pay the most they were
+    ever going to pay, lose and they pay a discount and the shop's name takes a
+    small knock. Once per customer, and it is priced to be slightly worse than
+    accepting, so it is a temptation rather than the correct play.
+
+    The sale still goes through completeSale: the unit leaves the shelves and the
+    credits come from a customer. A lost flip never touches gold that was not on
+    the table.
+--------------------------------------------------------------------------- ]]
+function N.Wager()
+    local customer = N.Active()
+    if not customer then return false, "Nobody is at the counter." end
+
+    local terms = wagerFor(customer)
+    if not terms then return false, "There is no wager on the table." end
+    local personality = N.Personality()
+
+    -- Marked before the roll: a flip cannot be rerolled, not even across the
+    -- reload that restores this customer from the save.
+    customer.gambled = true
+
+    local won = ns.Gamble.Roll(terms)
+    local price = won and terms.prize or terms.loss
+    local paid = completeSale(price, "wager", nil,
+        won and "double or nothing · won" or "double or nothing · lost", true)
+    if not paid then return false, "That item is no longer in stock." end
+
+    -- A lost flip costs standing, never gold that was already earned.
+    if not won and terms.sting > 0 then ns.Shop.AddReputation(-terms.sting) end
+
+    local line = ns.Gamble.Say(personality, won and "wagerWin" or "wagerLose",
+        { price = U.comma(paid) })
+    customer.dialogue = line
+    ns.Customers.RecordVisit(customer, "sale", line)
+
+    return true, {
+        result = "sold",
+        price = paid,
+        dialogue = line,
+        wager = true,
+        won = won and true or false,
+        terms = terms,
+    }
 end
 
 function N.Appraise()
@@ -467,5 +596,11 @@ function N.Summary()
         offer = customer.offer or 0,
         patience = N.PatienceRatio(),
         appraised = customer.appraised,
+        -- nil when this customer has no wager to offer (wrong archetype, already
+        -- used it, or there is no gap between their offer and their ceiling).
+        wager = wagerFor(customer),
+        -- The fraction the A-board adds to a sale of this item today, or 0. The
+        -- window states it before the player agrees, so the sale cannot surprise.
+        board = (record and ns.Board and ns.Board.Bonus(record)) or 0,
     }
 end

@@ -75,6 +75,10 @@ local function defaults()
             museumDonated = 0,
             regularVisits = 0,
             franchises = 0,
+            ordersPlaced = 0,
+            ordersFilled = 0,
+            ordersLapsed = 0,
+            orderRevenue = 0,
         },
         market = {
             idx = marketIndex,
@@ -90,7 +94,17 @@ local function defaults()
             lastArrivalAt = 0,
             request = nil,
             requestDay = nil,
+            -- The A-board: the line chalked today, `{ day, key }`. The lift is
+            -- derived from the data table, so no number is ever saved.
+            board = nil,
             shopDayProgress = 0,
+            encounterRecent = {},
+            recentLines = {},
+            regulars = {},
+            orders = {},
+            -- Highest reputation tier already celebrated, so a relog restores
+            -- the shop's standing pips without replaying the fanfare.
+            celebratedTier = 0,
             wholesale = {
                 lots = {},
                 nextRestock = 0,
@@ -114,6 +128,9 @@ local function defaults()
             donated = {},
             completed = false,
             unlocked = false,
+            -- The curator's weekly request: the week it belongs to, at most three
+            -- filled slots, the finished-commission count and the last plaque.
+            curator = { week = 0, donated = {}, done = 0 },
         },
         regular = {
             visits = 0,
@@ -204,6 +221,110 @@ local function normalize(db)
     if type(db.upgrades) ~= "table" then db.upgrades = {} end
     if type(db.market.events) ~= "table" then db.market.events = {} end
     if type(db.shop.waiting) ~= "table" then db.shop.waiting = {} end
+    local recent = db.shop.encounterRecent
+    local cleanRecent = {}
+    if type(recent) == "table" then
+        for _, index in ipairs(recent) do
+            index = tonumber(index)
+            if index and index >= 1 and #cleanRecent < 2 then
+                cleanRecent[#cleanRecent + 1] = math.floor(index)
+            end
+        end
+    end
+    db.shop.encounterRecent = cleanRecent
+
+    -- Last dialogue choices, newest first, packed as scope * 16 + index. Six
+    -- numbers is all the anti-repeat memory needs; anything longer is trimmed so
+    -- an old or hand-edited save cannot grow it.
+    local lines = db.shop.recentLines
+    local cleanLines = {}
+    if type(lines) == "table" then
+        for _, entry in ipairs(lines) do
+            entry = tonumber(entry)
+            if entry and entry >= 0 and #cleanLines < 6 then
+                cleanLines[#cleanLines + 1] = math.floor(entry)
+            end
+        end
+    end
+    db.shop.recentLines = cleanLines
+
+    local regulars = db.shop.regulars
+    local cleanRegulars = {}
+    if type(regulars) == "table" then
+        local cap = (ns.Data and ns.Data.Regulars and ns.Data.Regulars.max) or 3
+        local byKey = (ns.Data and ns.Data.PersonalityByKey) or {}
+        for _, entry in ipairs(regulars) do
+            if #cleanRegulars >= cap then break end
+            if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "" then
+                local personality = byKey[entry.personality]
+                if personality then
+                    cleanRegulars[#cleanRegulars + 1] = {
+                        name = entry.name:sub(1, 40),
+                        personality = personality.key,
+                        race = type(entry.race) == "string" and entry.race:sub(1, 24) or nil,
+                        class = type(entry.class) == "string" and entry.class:sub(1, 24) or nil,
+                        occupation = type(entry.occupation) == "string" and entry.occupation:sub(1, 32) or nil,
+                        visits = U.clamp(math.floor(tonumber(entry.visits) or 1), 1, 99),
+                        lastAt = math.max(0, math.floor(tonumber(entry.lastAt) or 0)),
+                        -- Relationship state has to survive the rebuild above,
+                        -- or a patron reverts to a stranger on the next login
+                        -- and a lapsed regular forgets their sulk. Additive and
+                        -- clamped: an old save simply has none of it.
+                        fulfilled = U.clamp(math.floor(tonumber(entry.fulfilled) or 0), 0, 99),
+                        patron = entry.patron and true or nil,
+                        souredDay = (tonumber(entry.souredDay) and
+                            math.max(0, math.floor(tonumber(entry.souredDay)))) or nil,
+                    }
+                end
+            end
+        end
+    end
+    db.shop.regulars = cleanRegulars
+
+    -- Special orders: capped, shelf-checked and dropped when unreadable, so an
+    -- old or hand-edited save can never grow the list or point at a category
+    -- that does not exist. Additive: a save without the field gets {}.
+    local rawOrders = db.shop.orders
+    local cleanOrders = {}
+    local orderCap = (ns.Data and ns.Data.Regulars and ns.Data.Regulars.maxOrders) or 3
+    local categoryNames = (ns.Data and ns.Data.CategoryNames) or {}
+    local orderFaces = (ns.Data and ns.Data.PersonalityByKey) or {}
+    if type(rawOrders) == "table" then
+        for _, entry in ipairs(rawOrders) do
+            if #cleanOrders >= orderCap then break end
+            if type(entry) == "table" and type(entry.name) == "string" and entry.name ~= ""
+                and categoryNames[entry.category] and orderFaces[entry.personality] then
+                local placed = math.max(0, math.floor(tonumber(entry.placedDay) or 0))
+                local due = math.max(placed, math.floor(tonumber(entry.dueDay) or placed))
+                cleanOrders[#cleanOrders + 1] = {
+                    name = entry.name:sub(1, 40),
+                    personality = orderFaces[entry.personality].key,
+                    category = entry.category,
+                    label = categoryNames[entry.category],
+                    budget = U.clamp(math.floor(tonumber(entry.budget) or 0), 1, 10000000),
+                    patron = entry.patron and true or nil,
+                    placedDay = placed,
+                    dueDay = due,
+                }
+            end
+        end
+    end
+    db.shop.orders = cleanOrders
+    -- Ceremony flag: additive, clamped, and derived state only. An old save has
+    -- none and gets 0, which lets the first tier crossed after this build
+    -- celebrate once; it never celebrates a tier twice.
+    local tierCount = (ns.Data and ns.Data.ReputationTiers and #ns.Data.ReputationTiers) or 0
+    db.shop.celebratedTier = U.clamp(math.floor(tonumber(db.shop.celebratedTier) or 0), 0, tierCount)
+    -- The A-board is a day string and a category the data knows, nothing else.
+    -- A junk entry (an edited save, a removed category) is dropped, which costs
+    -- the player nothing but the day's board.
+    local board = db.shop.board
+    if type(board) ~= "table" or type(board.day) ~= "string" or type(board.key) ~= "string"
+        or not (ns.Data and ns.Data.BoardByCategory and ns.Data.BoardByCategory[board.key]) then
+        db.shop.board = nil
+    else
+        db.shop.board = { day = board.day:sub(1, 12), key = board.key }
+    end
     if type(db.shop.wholesale) ~= "table" then db.shop.wholesale = { lots = {}, nextRestock = 0, restocks = 0 } end
     if type(db.shop.wholesale.lots) ~= "table" then db.shop.wholesale.lots = {} end
     if type(db.stats) ~= "table" then db.stats = defaults().stats end
@@ -224,6 +345,52 @@ local function normalize(db)
     db.prestige.franchises = math.max(0, math.floor(tonumber(db.prestige.franchises) or 0))
     db.museum.completed = db.museum.completed and true or false
     db.museum.unlocked = db.museum.unlocked and true or false
+    --[[ The curator's request is four fields and nothing else. Slots that are
+         not categories the data asks for are dropped, a junk week becomes 0
+         (which simply means "the next read starts a fresh request"), and the
+         plaque is rebuilt from known fields only. An old save gains the table
+         with nothing filled, so it loads exactly as it saved. ]]
+    local curator = db.museum.curator
+    if type(curator) ~= "table" then
+        curator = { week = 0, donated = {}, done = 0 }
+        db.museum.curator = curator
+    end
+    curator.week = math.max(0, math.floor(tonumber(curator.week) or 0))
+    curator.done = U.clamp(math.floor(tonumber(curator.done) or 0), 0, 1000)
+    local donatedSlots = {}
+    if type(curator.donated) == "table" then
+        for key, entry in pairs(curator.donated) do
+            local known = ns.Data and ns.Data.CuratorCategories
+            if known and known[key] and type(entry) == "table" then
+                donatedSlots[key] = {
+                    name = type(entry.name) == "string" and entry.name:sub(1, 80) or nil,
+                    icon = type(entry.icon) == "string" and entry.icon or nil,
+                    quality = U.clamp(math.floor(tonumber(entry.quality) or 1), 1, 6),
+                    at = math.max(0, math.floor(tonumber(entry.at) or 0)),
+                }
+            end
+        end
+    end
+    curator.donated = donatedSlots
+    local plaque = curator.lastDone
+    local themesByKey = ns.Data and ns.Data.CuratorByKey
+    if type(plaque) == "table" and type(plaque.theme) == "string"
+        and themesByKey and themesByKey[plaque.theme] then
+        local pieces = {}
+        if type(plaque.pieces) == "table" then
+            for index = 1, 3 do
+                local piece = plaque.pieces[index]
+                if type(piece) == "string" then pieces[index] = piece:sub(1, 80) end
+            end
+        end
+        curator.lastDone = {
+            theme = plaque.theme,
+            week = math.max(0, math.floor(tonumber(plaque.week) or 0)),
+            pieces = pieces,
+        }
+    else
+        curator.lastDone = nil
+    end
     db.regular.visits = U.clamp(math.floor(tonumber(db.regular.visits) or 0), 0, 3)
     db.regular.done = db.regular.done and true or false
     db.regular.unlocked = db.regular.unlocked and true or (db.campaign.payments > 0)
@@ -263,6 +430,10 @@ local function normalize(db)
         customer.maxPay = math.floor(maxPay)
         customer.patience = math.max(0, math.floor(tonumber(customer.patience) or 0))
         customer.patienceMax = math.max(1, math.floor(tonumber(customer.patienceMax) or customer.patience))
+        -- The wager flag rides on the customer record (no new save field). It is
+        -- sanitized here so a templated or hand-edited save cannot smuggle a
+        -- non-boolean in, and a reload cannot reroll a flip that was already lost.
+        customer.gambled = customer.gambled and true or nil
         return customer
     end
 
@@ -581,6 +752,11 @@ function DB.Snapshot()
     for key, value in pairs(db.shop or {}) do shop[key] = value end
     shop.waiting = {}
     shop.current = nil
+    -- Names are identity strings and the journal is measured in characters, so
+    -- the fallback journal keeps the shop and the regulars come back with the
+    -- next ordinary SavedVariables save.
+    shop.regulars = {}
+    shop.orders = {}
     shop.encounter = nil
     shop.encounterResult = nil
     shop.wholesale = {

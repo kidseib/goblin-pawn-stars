@@ -16,10 +16,14 @@ local dialogueText, itemIcon, itemName, itemValue, itemCount
 local offerLabel, offerValue, marketLabel, marketValue
 local counterBox, feedbackText
 local acceptButton, rejectButton, counterButton, appraiseButton, closeButton
+local wagerButton
+local wagerHintId
 local oddsText, oddsBar, payoutBanner
+local streakText, streakBar, lastStreakText
 local presets = {}
 local locked = false
 local payoutRevision = 0
+local lastDialogueText
 
 local PRESETS = {
     { label = "Low", kind = "low" },
@@ -47,6 +51,34 @@ local function refreshOdds()
         oddsBar:SetValue(math.max(odds.chance, 0.02), 1)
         oddsBar:SetColor(color)
     end
+end
+
+--[[ Counter streak ---------------------------------------------------------
+    One bar and one short label in the title bar: how close the current run of
+    landed counters is to a clean deal, and whether one is armed. It reads three
+    numbers from Modules/Streak.lua, writes the label only when the text actually
+    changes, and never runs on a frame of its own.
+--------------------------------------------------------------------------- ]]
+local function refreshStreak()
+    if not streakBar or not streakText then return end
+    local streak = ns.Streak and ns.Streak.Status and ns.Streak.Status()
+    if not streak then return end
+
+    local color = T.colors[streak.tone] or T.colors.muted
+    local text
+    if streak.armed then
+        local percent = math.floor((ns.Streak.Bonus() or 0) * 100 + 0.5)
+        text = T.Hex(color) .. "CLEAN DEAL|r " .. T.Hex(T.colors.dim) .. "+" .. percent .. "% next|r"
+    else
+        text = T.Hex(color) .. (streak.label or "STREAK") .. "|r "
+            .. T.Hex(T.colors.dim) .. string.format("%d/%d", streak.count, streak.limit) .. "|r"
+    end
+    if text ~= lastStreakText then
+        lastStreakText = text
+        streakText:SetText(text)
+    end
+    streakBar:SetValue(streak.armed and streak.limit or streak.count, streak.limit)
+    streakBar:SetColor(streak.armed and T.colors.gold or (streak.count > 0 and T.colors.green or T.colors.dim))
 end
 
 local function refresh()
@@ -78,7 +110,16 @@ local function refresh()
     patienceLabel:SetText(string.format("Patience: %d of %d",
         customer.patience or 0, customer.patienceMax or 0))
 
-    dialogueText:SetText("“" .. (customer.dialogue or customer.greeting or "...") .. "”")
+    -- Only touch the font string when the line actually changed: rewriting the
+    -- same text every second re-wraps it and is wasted work while the window is
+    -- open. An empty pool must still render something readable.
+    local line = U.trim(customer.dialogue or customer.greeting or "")
+    if line == "" then line = "They wait for you to name a price." end
+    local shown = "“" .. line .. "”"
+    if shown ~= lastDialogueText then
+        dialogueText:SetText(shown)
+        lastDialogueText = shown
+    end
 
     itemIcon:SetIcon(item.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
     itemName:SetText(T.ItemName(item))
@@ -99,14 +140,42 @@ local function refresh()
     end
 
     local damaged = item.counterfeit and customer.appraised
-    itemValue:SetText(string.format("Category: %s%s",
+    -- The board is stated with the category, before the player names a price, so
+    -- the lift on this sale is never a surprise at the payout banner.
+    local boardPercent = math.floor(((summary.board or 0) * 100) + 0.5)
+    itemValue:SetText(string.format("Category: %s%s%s",
         ns.Data.CategoryName(item.category),
+        boardPercent > 0 and (" |cffffd700· A-board +" .. boardPercent .. "%|r") or "",
         damaged and " |cffff5555· suspected forgery|r" or ""))
 
     for _, preset in ipairs(presets) do
         preset:SetState(true)
     end
     refreshOdds()
+    refreshStreak()
+
+    -- Double or nothing: only offered by the archetype that carries the data
+    -- flag, only once, and only while there is a real gap to gamble over. The
+    -- button states the odds; the tooltip states both outcomes.
+    local terms = summary.wager
+    if wagerButton then
+        if terms then
+            wagerButton.terms = terms
+            wagerButton:Show()
+            wagerButton:SetLabel(string.format("Double or nothing\n%d%% · win %s gc",
+                terms.percent, U.comma(terms.prize)))
+            if wagerHintId ~= customer.id then
+                wagerHintId = customer.id
+                feedbackText:SetText(string.format(
+                    "|cffffd700They are out of time.|r Double or nothing at %d%%: "
+                    .. "they pay %s gc if you win, %s gc if you lose, and %d standing.",
+                    terms.percent, U.comma(terms.prize), U.comma(terms.loss), terms.sting or 0))
+            end
+        else
+            wagerButton.terms = nil
+            wagerButton:Hide()
+        end
+    end
 end
 
 -- Coins and a big number for a completed sale. completeSale has already paid the
@@ -142,7 +211,26 @@ local function finish_and_close(result)
             feedbackText:SetText("|cffff6b5eThat sale reported no price. Nothing was guessed.|r")
             return
         end
-        feedbackText:SetText("|cff5fd64fSold for " .. U.comma(price) .. " gc.|r " .. dialogue)
+        local clean = tonumber(result.cleanDeal) or 0
+        if result.wager then
+            if result.won then
+                feedbackText:SetText("|cffffd700Double or nothing — you won it.|r |cff5fd64fThey paid "
+                    .. U.comma(price) .. " gc.|r " .. dialogue)
+                if payoutBanner then ns.Anim.Pulse(payoutBanner, 1.3, 0.6) end
+            else
+                feedbackText:SetText("|cffff6b5eDouble or nothing — the coin went their way.|r They paid "
+                    .. U.comma(price) .. " gc and the shop's name took a knock. " .. dialogue)
+            end
+            payout(price)
+        elseif clean > 0 then
+            -- The flourish for the perk: the payout banner already exists, so
+            -- the celebration is one more pulse on it, not another window.
+            feedbackText:SetText("|cffffd700Clean deal!|r |cff5fd64fSold for "
+                .. U.comma(price) .. " gc.|r " .. dialogue)
+            if payoutBanner then ns.Anim.Pulse(payoutBanner, 1.26, 0.6) end
+        else
+            feedbackText:SetText("|cff5fd64fSold for " .. U.comma(price) .. " gc.|r " .. dialogue)
+        end
         payout(price)
     elseif result.result == "rejected" or result.result == "left" or result.result == "insulted" then
         feedbackText:SetText("|cffff6b5eThey left.|r " .. dialogue)
@@ -184,6 +272,12 @@ local function build()
         frame:Hide()
     end, "danger")
     closeButton:SetPoint("RIGHT", -2, 0)
+
+    streakText = W.Text(titleBar, "", 10, T.colors.muted)
+    streakText:SetPoint("RIGHT", closeButton, "LEFT", -12, 7)
+    streakText:SetJustifyH("RIGHT")
+    streakBar = W.Bar(titleBar, 104, 5, T.colors.dim)
+    streakBar:SetPoint("RIGHT", closeButton, "LEFT", -12, -8)
 
     frame:SetScript("OnMouseDown", function(self, button)
         if button == "LeftButton" then self:StartMoving() end
@@ -229,6 +323,9 @@ local function build()
     dialogueText:SetJustifyH("LEFT")
     dialogueText:SetWordWrap(true)
     dialogueText:SetSpacing(3)
+    -- Long contextual lines wrap to three lines and stop there instead of being
+    -- sliced by the panel edge halfway through a word.
+    if dialogueText.SetMaxLines then dialogueText:SetMaxLines(3) end
 
     -- Item ---------------------------------------------------------------
     local itemPanel = W.Panel(frame, "inset")
@@ -319,6 +416,38 @@ local function build()
         refresh()
     end, "gold")
     counterButton:SetPoint("TOPLEFT", 16, -416)
+
+    wagerButton = W.Button(frame, "Double or nothing", 220, 30, function()
+        if locked then return end
+        locked = true
+        local ok, result = N.Wager()
+        locked = false
+        if not ok then
+            feedbackText:SetText("|cffff6b5e" .. tostring(result) .. "|r")
+            refresh()
+            return
+        end
+        finish_and_close(result)
+        refresh()
+    end, "gold")
+    wagerButton:SetPoint("TOPLEFT", 226, -416)
+    wagerButton:Hide()
+    wagerButton:SetScript("OnEnter", function(self)
+        local terms = self.terms
+        if not GameTooltip or not terms then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Double or nothing", 0.94, 0.78, 0.33)
+        GameTooltip:AddLine(string.format("Win · %d%%\nThey pay %s gc, the most they would ever pay.",
+            terms.percent, U.comma(terms.prize)), 0.55, 0.85, 0.45)
+        GameTooltip:AddLine(string.format("Lose · %d%%\nThey pay %s gc and your standing drops by %d.",
+            100 - terms.percent, U.comma(terms.loss), terms.sting or 0), 0.95, 0.55, 0.5)
+        GameTooltip:AddLine("One wager per customer. The odds are honest and slightly against you.",
+            0.62, 0.58, 0.47)
+        GameTooltip:Show()
+    end)
+    wagerButton:SetScript("OnLeave", function()
+        if GameTooltip then GameTooltip:Hide() end
+    end)
 
     -- Actions ------------------------------------------------------------
     acceptButton = W.Button(frame, "Accept Offer", 200, 34, function()
@@ -429,6 +558,15 @@ ns.UI.Negotiation = {
     end,
     PayoutText = function()
         return payoutBanner and payoutBanner.text:GetText() or nil
+    end,
+    StreakText = function()
+        return streakText and streakText:GetText() or nil
+    end,
+    StreakBar = function()
+        return streakBar
+    end,
+    WagerButton = function()
+        return wagerButton
     end,
 }
 

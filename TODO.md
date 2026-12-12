@@ -1,5 +1,222 @@
 # TODO
 
+## Refinement roadmap (branch `refinement-polish`, branched from `main` @ `41a4da7`)
+
+`main` stays at 1.8.0 until the owner says otherwise. Work lands here first, and the
+branch is published as **1.9.0** (tag `v1.9.0`).
+
+### Done on this branch
+
+- [x] Reputation milestones: Known / Respected / Trusted / Legendary now unlock a
+      waiting slot, a rare-customer bonus, an extra haggling round and an offer bonus,
+      all from one data table, all visible on the Dashboard tile tooltip.
+- [x] Shop events remember the last two draws, so no event repeats back to back or
+      alternates A-B-A, and a relog does not repeat the event you just dismissed.
+- [x] Two new headless tests (67 total) covering both changes.
+- [x] Contextual customer dialogue: greeting and every haggling reaction drawn from
+      personality pools that know the item's category/quality/price band, the `prefer`
+      match, patience and reputation; 9 archetypes x 6 pools, one Data file.
+- [x] Anti-repeat dialogue memory: the last six chosen lines are packed into numbers in
+      the save (bounded, no strings) and skipped while another line exists.
+- [x] Negotiation window text fix: no per-second re-wrap, three-line cap, no empty
+      quotes, greeting follows the customer and item.
+- [x] Four new headless tests (71 total): archetype sweep, contextual selection and
+      fallbacks, anti-repeat plus save round trip, old and broken saves.
+- [x] Return-visit memory: a sale near the customer's own ceiling remembers them, they
+      can take an ordinary arrival with their own name and archetype, earn one extra
+      haggling round from visit two and a 5% loyalty premium from visit four. Three
+      faces, bounded, sale-backed, with a `greetReturn` pool per personality so a
+      familiar customer greets you like one.
+- [x] Four more headless tests (75 total) and a 30-minute probe showing three regulars
+      formed with 2/2/1 visits.
+- [x] Special orders: a regular who has bought something can come back wanting one
+      specific shelf, with a named budget and a two-shop-day deadline. Delivering pays
+      1.35x market value inside that budget, +8 reputation and extra goodwill, and two
+      deliveries make a patron (permanent 2% offer lift). Lapsing costs 4 reputation and a
+      remembered visit, and the regular survives. Capped at three, normalized additively,
+      stripped from the journal, shown in the wanted panel, the queue row and the counter,
+      with order-greeting and order-acceptance pools for all nine archetypes.
+- [x] Five more headless tests (80 total) and a six-seed on/off/ignore probe: orders
+      average 3.2 placed and 2.8 delivered per 30 minutes, order revenue is ~11% of
+      gross, and ignoring them shows up as lapses and lost reputation.
+
+### Iteration 5 — finishing the order loop
+
+- [x] **Order awareness outside the Customers tab.** One chip in the shop title bar names
+      the shelf and the days left, turns red on the last day, has a full tooltip and opens
+      the Customers tab. Same styling as the rest of the status strip, no new window.
+- [x] **`WANTED TODAY` survives non-100% scale and large fonts.** Bar anchored to the card
+      bottom, bounded text box, pure `Widgets.FitLines` decision that drops the daily
+      buyer line before the order line, and names elided past 16 characters.
+- [x] **Patron rewards with teeth.** Bigger budget (3.2x tier), +1 shop day, 1.5x market
+      value on their order, 12 reputation, two goodwill visits, 4% standing offer lift,
+      1.5x arrival weight, 75% ask rate, an order handed over at promotion, patron-only
+      greetings and a visible `Patron` badge.
+- [x] **Fixed a real save bug found while doing it:** the regulars rebuild in
+      `Persist.normalize` dropped `patron`, `fulfilled` and `souredDay`, so patron status
+      did not survive a reload.
+- [x] Three new headless tests (83 total), new UI smoke assertions, a six-seed
+      on/off/ignored/patron-disabled probe and both sims re-run (numbers in PROGRESS).
+
+### Iteration 6 — streak, ceremony and the ten-feature plan
+
+- [x] **Counter streak ("clean deal").** Landed counters in a row fill a meter in the
+      negotiation title bar; five in a row arms a clean deal that pays +10% on the next
+      landed counter plus 2 reputation, then resets. Session-only (never saved), resets on
+      a botched counter, and an already-earned perk survives the reset.
+- [x] **Deed and tier ceremony.** Crossing a reputation tier or completing a deed fires a
+      1.25 s celebration (three-icon burst + pulse + native achievement fanfare) and lights
+      one permanent **shop standing** pip in the sidebar. `db.shop.celebratedTier` is saved
+      so a relog restores the pips without replaying the fanfare.
+- [x] Six new headless tests (89 total), new UI-smoke assertions and a headless benchmark
+      comparing this build to the previous head (no measurable refresh cost).
+
+### The ten-feature plan (persistent roadmap)
+
+Ordered by value for the player per unit of risk. Inspiration column is what the top
+CurseForge minigames sell (Peggle/Bejeweled downtime loops, Peg'Gul/balatro run structure,
+Cross Gambling dice, All The Things completion sets, shared leaderboards).
+
+1. [x] **Counter streak / clean deal** — a 30-second hot-hand loop with visible escalation
+       and one bounded reward. *Shipped in iteration 6.*
+2. [x] **Deed and tier ceremony** — milestones with a flourish and a permanent visual
+       change. *Shipped in iteration 6.*
+3. [x] **Desperate customer's double-or-nothing** — the desperate archetype can put a flip
+       on the table: stated odds, win pays their ceiling, lose pays 80% of the safe offer
+       and costs 2 standing. Once per customer, priced at ~94% of accepting. *Shipped in
+       iteration 7.*
+4. [x] **Daily specials board** — one advertised deal per shop day ("today: rings +15%")
+       on the existing door/arrival card, so there is a reason to return and a plan for
+       stock. Rides the existing day clock and market events. *Shipped in iteration 8 as
+       the A-board: the player chalks one of two offered lines, it pays on every sale of
+       that category and shortens the wait for the next customer.*
+5. [x] **Weekly Curator's Request** — the museum asks for a themed three-item set;
+       completing it pays a display and a small permanent perk. Bounded completion (3 of 3)
+       is the stickiest collection pattern. *Shipped in iteration 9 as Curator Sable
+       Vexmoth's commission: four themes covering all twelve categories, a real-calendar
+       week, stock-paid slots, +1% offers per finished set up to +3%.*
+6. [ ] **Named rival pawnbroker** — a recurring competitor who outbids at the wholesaler,
+       snipes the occasional patron order and keeps a running tally. The leaderboard hook
+       that keeps score-based minigames installed.
+7. [ ] **Market Week run mode** — an optional seven-day run with three drafted shop quirks
+       and a scored tally saved to a local best list. Run structure + modifiers over the
+       existing economy, no new simulation.
+8. [ ] **Apprentice with a personality** — a hireable goblin who levels from watching
+       deals, comments on them and eventually runs one category of auto-sales.
+9. [ ] **Appraisal skill round** — replace the passive appraise click with a short
+       "what's it worth?" gauge; accuracy reveals a hidden fact or nudges the opening offer.
+10. [ ] **"Beat my shop" async duel** — export a shop code, a guildmate imports it as a
+        ten-minute scored scenario, both compare takings. Uses the existing backup codec
+        and a scratch database only.
+
+Not planned, on purpose: a literal match-3/Peggle clone (off-theme and the market is
+saturated), real player-to-player networking (an addon cannot), and any reward that pays
+credits outside a completed sale.
+
+### Iteration 7 — the wager (plan item #3)
+
+- [x] **Double or nothing.** `Data/Gamble.lua` (tuning + voice) and `Modules/Gamble.lua`
+      (terms, value, roll). The `desperate` archetype carries `gamble = true` in
+      `Data/Personalities.lua`, so who can gamble is data, not code.
+- [x] Terms: `prize = min(ceiling, 2 x offer)`, `loss = 0.80 x offer`,
+      `chance = 0.14 x offer / (prize - 0.8 x offer)` clamped to 12–55%, so the expected
+      value is ~94% of simply accepting and clamping can only make it worse, never better.
+- [x] `Negotiation.Wager()` completes a real sale through `completeSale` (a new ledger
+      label, `double or nothing · won/lost`), stings 2 reputation on a loss and never
+      touches gold that was not on the table.
+- [x] Once per customer via `customer.gambled`, sanitized in `Persist`'s existing
+      `cleanCustomer` so a reload cannot reroll a lost flip. No new save field.
+- [x] Negotiation window: a `Double or nothing` button beside the counteroffer (label
+      states the odds and the prize, tooltip states both outcomes), a one-time hint line
+      when it appears, and a won/lost feedback line that reuses the payout banner.
+- [x] Six new headless tests (95 total) and a UI-smoke attempt for the button, the stated
+      odds, the payout and the "not for everyone" case. Benchmark re-run against the
+      previous head: no measurable change on the refresh paths.
+
+### Iteration 8 — the A-board (plan item #4)
+
+- [x] **Data/Board.lua**: a placard per category (headline, blurb, lift band 8–16%) and
+      the two tuning constants — `BoardTraffic` (arrival-interval multiplier) and
+      `BoardStep` (the half-percent the label can state). Bulk lines get the biggest lift
+      because they need it most; gems, weapons and companions get the smallest.
+- [x] **Modules/Board.lua**: the day's two candidates come from the categories actually in
+      stock, stepped by a hash of the date; the lift is hashed from day + category, so it
+      is deterministic and reloads cannot reroll it. Chalking is once per shop day, and a
+      board from an earlier day is ignored by one string compare instead of a timer.
+- [x] **The sale pays it**: `completeSale` adds the board lift after the daily request and
+      before the wallet delta, so the payout banner still equals the credits received. Flat
+      settlements (the wager) ignore it and keep their quoted figure.
+- [x] **The window states it**: the negotiation window's category line shows `A-board +N%`
+      before the player names a price.
+- [x] **Advertising is footfall, not assortment**: `Shop.ArrivalInterval()` is multiplied
+      while a line is chalked, so about 14% more customers walk in. It deliberately does
+      not change *which* item a customer brings — a cheap advertised line must not crowd
+      out the valuable stock.
+- [x] **Dashboard**: the TODAY card holds the board under the daily request: two chalkable
+      lines with a tooltip, or the chalked line with how much of it is on the shelves. The
+      card grew by 38 px and the panels below moved with it; nothing new is built on a
+      timer.
+- [x] **Save safety**: `db.shop.board` is `{ day, key }` only — additive default, sanitized
+      in `Persist.normalize` (unknown key or junk table dropped), and copied into the
+      compact journal snapshot by the existing loop.
+- [x] Six new headless tests (101 total) and a UI-smoke attempt for the dashboard row and
+      the in-window lift. Both harnesses and the campaign probe re-run: baseline numbers
+      unchanged, plus a board-on/board-off probe that measures what chalking does.
+
+### Iteration 9 — the Curator's Request (plan item #5)
+
+- [x] **Data/Curator.lua**: the curator, the four themes (tinkerer / field surgeon /
+      guardroom / cabinet of oddities) that between them cover all twelve stock
+      categories, the quality gate, the standing paid per piece, the completion standing,
+      the perk per finished commission and its cap. Copy is in the curator's voice.
+- [x] **Modules/Curator.lua**: the week is the real calendar week derived from
+      `U.today()` with pure date arithmetic, and the theme is a straight rotation over it,
+      so every theme is seen before any repeats and two players in the same week are asked
+      for the same trio. `Sync()` clears last week's slots on the first read — one integer
+      compare, no timer. Donating consumes one real virtual stock unit (cheapest eligible
+      first, counterfeits refused, exactly like the collection), pays standing and never
+      credits; three of three records a plaque and raises the capped perk.
+- [x] **The perk rides the existing bonus**: `Campaign.OfferBonus()` adds
+      `Curator.Bonus()` beside the museum and Marta bonuses, so it reaches customers
+      through the one path that already exists; the cap keeps it bounded forever.
+- [x] **Deed tab**: a three-slot strip under the collection — the week's theme, progress
+      and days left, one clickable category icon per piece, and a tooltip that lists the
+      trio with what is ready on the shelves. The collection rows tightened from 44 px to
+      42 px to make the room; no card moved and no panel grew.
+- [x] **Save safety**: `db.museum.curator` is `{ week, donated (≤3), done, lastDone }` —
+      additive default, sanitized in `Persist.normalize` (unknown categories dropped, junk
+      week → 0, plaque rebuilt from known fields, count clamped), so an old save gains an
+      empty request and nothing else.
+- [x] Six new headless tests (107 total) and a UI-smoke attempt that clicks the strip,
+      checks the progress line and completes the trio from the real panel.
+
+### Next up (planned order)
+
+Honest read after this pass: the order loop is complete and visible from every tab, and
+patron status is a real upgrade. What is left is mostly *presentation depth*: the shop's
+typography is still even everywhere, long-term relationship building has no counter, and
+the Customers tab is the only place the cast exists as people.
+
+- [ ] **UI pass on typography and spacing.** Audit every tab against a single scale for
+      caption/value/label text, tighten the header, and give the negotiation window a
+      clearer hierarchy between offer, odds and actions. Weakest area overall now.
+- [ ] **Order and regulars history.** A delivered order leaves a history line and nothing
+      else. A small "regulars served / orders filled" counter in the Deed tab would make
+      long-term relationship building legible beyond the three remembered faces.
+- [ ] **A patron's standing request.** Patrons still order one shelf at a time. A patron
+      who keeps a permanent want ("always buying gems, top price") would give the shop a
+      passive, readable demand line and something to shop around.
+- [ ] **Encounter variety around the cast.** Events are still shop-wide. A regular-specific
+      event (a rival tries to poach a patron, a patron asks for a favour) would tie the
+      encounter system to the relationship system.
+- [ ] **Valuation depth.** `Market.Value` still produces one number per item; a piece's
+      story (provenance, a collector's specific want) would give the haggling something
+      to be *about* beyond a price band.
+- [ ] Read-path salvage for the macro journal: a partial payload should keep the fields
+      that validate instead of refusing the load outright.
+- [ ] First-run pacing review: the first five minutes currently teach haggling well but
+      say nothing about the market index, the daily request or the deed.
+
 ## Must do in-game for the bounded login load and staged saves (1.7.9)
 
 The 1.7.9 suite is 59 tests (the 55 from 1.7.8 plus the load gate, the staged-save

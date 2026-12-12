@@ -4,7 +4,7 @@
 ## Author: ErrorSeib & Buffy (Codebuff)
 ## Credit: Created by ErrorSeib & Buffy (Codebuff)
 ## X-Credits: ErrorSeib & Buffy (Codebuff)
-## Version: 1.8.0
+## Version: 1.9.0
 ## SavedVariables: GoblinPawnStarsDB, GoblinPawnStarsBackups
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## AddonCompartmentFunc: GoblinPawnStars_CompartmentClick
@@ -30,6 +30,12 @@ Core\Slash.lua
 Data\Items.lua
 Data\Names.lua
 Data\Personalities.lua
+Data\Dialogue.lua
+Data\Regulars.lua
+Data\Streak.lua
+Data\Gamble.lua
+Data\Board.lua
+Data\Curator.lua
 Data\Upgrades.lua
 Data\Employees.lua
 Data\Wholesale.lua
@@ -43,17 +49,23 @@ Modules\Market.lua
 Modules\Inventory.lua
 Modules\Loot.lua
 Modules\Shop.lua
+Modules\Board.lua
+Modules\Curator.lua
 Modules\Wholesaler.lua
 Modules\Staff.lua
 Modules\Customers.lua
+Modules\Streak.lua
+Modules\Gamble.lua
 Modules\Negotiation.lua
 Modules\Encounters.lua
 Modules\Achievements.lua
+Modules\Ceremony.lua
 Modules\History.lua
 Modules\Throughput.lua
 Modules\Goals.lua
 Modules\Museum.lua
 Modules\Regular.lua
+Modules\Regulars.lua
 Modules\Campaign.lua
 Modules\Sound.lua
 Modules\Report.lua

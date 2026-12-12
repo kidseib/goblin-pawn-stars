@@ -83,13 +83,35 @@ local function buildCustomer(options)
     local value = ns.Market.Value(record)
     local repFactor = ns.Shop.ReputationFactor()
     local offerBonus = 1 + (bonuses.offer or 0)
+    local repPerks = ns.Shop.ReputationPerks()
     local willingness = personality.maxWill * repFactor * offerBonus * U.randomBetween(0.94, 1.08)
+        * (1 + (repPerks.offer or 0))
     -- Campaign rewards are permanent offer bonuses, so they lift what customers
     -- will pay for stock. They never create credits outside a completed sale.
     if ns.Campaign then willingness = willingness * (1 + ns.Campaign.OfferBonus()) end
     if rare then willingness = willingness * 1.12 end
     -- The scripted first buyer is keen, so the counter the window suggests lands.
     if options.firstDeal then willingness = math.max(willingness, 1.45) end
+    -- A remembered customer pays the loyalty premium, if they have earned it.
+    local returning = math.max(0, math.floor(tonumber(options.returning) or 0))
+    if returning > 0 then
+        local _, loyaltyOffer = ns.Regulars.Loyalty(returning)
+        willingness = willingness * loyaltyOffer
+    end
+    -- A regular who came back for the exact shelf they asked for is motivated:
+    -- they will pay over live market value, up to the budget they named. A
+    -- patron keeps a small permanent lift. Both only ever raise a real sale.
+    local order = options.order
+    local orderData = ns.Data.Regulars
+    if order then
+        willingness = math.max(willingness,
+            order.patron and (orderData.patronPay or 1.5) or (orderData.orderPay or 1.35))
+        local named = tonumber(options.orderBudget) or 0
+        if named > 0 then budget = math.max(budget, named) end
+    end
+    if options.patron then
+        willingness = willingness * (orderData.patronOffer or 1.02)
+    end
 
     -- Hidden ceiling: what this customer would actually pay for this item.
     local maxPay = math.floor(math.min(
@@ -107,12 +129,22 @@ local function buildCustomer(options)
     local opening = U.randomBetween(personality.opening[1], personality.opening[2])
     -- The scripted first buyer opens low enough to leave a visible upward counter.
     if options.firstDeal then opening = math.min(opening, 0.45) end
+    -- A special order is a stated price, not a haggle: they open near their
+    -- ceiling, so accepting it is the reward for having held the stock.
+    if order then opening = math.max(opening, 0.9) end
     local offer = U.round(maxPay * opening, 5)
     offer = U.clamp(offer, 1, maxPay)
 
-    local patience = (personality.patience or 2) + math.floor(bonuses.patience or 0)
+    local patience = (personality.patience or 2)
+        + math.floor((bonuses.patience or 0) + (repPerks.patience or 0))
     if rare then patience = patience + 1 end
     if options.celebrity then patience = patience + 1 end
+    if returning > 0 then
+        local loyaltyPatience = ns.Regulars.Loyalty(returning)
+        patience = patience + loyaltyPatience
+    end
+    -- Someone who came back for a piece waits a little longer for it.
+    if order then patience = patience + 1 end
     patience = math.max(1, patience)
 
     db.shop.nextCustomerId = (db.shop.nextCustomerId or 0) + 1
@@ -144,6 +176,13 @@ local function buildCustomer(options)
         seller = options.seller and true or false,
         regular = options.regular and true or false,
         regularVisit = options.regularVisit,
+        returning = returning > 0 and returning or nil,
+        patron = options.patron and true or nil,
+        -- Collecting an order, or having just asked for one (orderCategory).
+        order = order and true or nil,
+        orderCategory = order and order.category
+            or (options.orderAsk and options.orderAsk.category) or nil,
+        orderBudget = order and tonumber(options.orderBudget) or nil,
     }
 
     return customer, record, personality
@@ -209,16 +248,23 @@ function C.TrySpawn(options)
         options = ns.Regular.SpawnOptions(false)
     end
 
+    -- A face the shop remembers can take an ordinary arrival instead.
+    if not options and ns.Regulars then
+        options = ns.Regulars.SpawnOptions()
+    end
+
     local customer, record = buildCustomer(options)
     if not customer then return nil, record end
 
     db.shop.waiting[#db.shop.waiting + 1] = customer
-    local def = ns.Data.PersonalityByKey[customer.personality]
-    if customer.regular then
-        customer.dialogue = customer.greeting
-    else
-        customer.dialogue = def and ns.Data.PersonalityLine(def, "greet", {}) or customer.greeting
+    -- The greeting is chosen with the item in hand, so a collector looking at a
+    -- gem and a collector looking at a rusty fork do not say the same thing. A
+    -- special order names the shelf they came back for.
+    local greetVars = { offer = customer.offer }
+    if customer.orderCategory then
+        greetVars.category = ns.Data.CategoryName(customer.orderCategory)
     end
+    customer.dialogue = ns.Data.Dialogue.Line(customer, "greet", greetVars)
 
     db.stats.customers = (db.stats.customers or 0) + 1
     db.shop.lastArrivalAt = db.stats.playtime or 0
@@ -326,8 +372,7 @@ function C.StartNegotiation(index)
     db.stats.negotiations = (db.stats.negotiations or 0) + 1
     db.stats.offersSeen = (db.stats.offersSeen or 0) + 1
 
-    local def = C.Personality(customer)
-    customer.dialogue = ns.Data.PersonalityLine(def, "offer", {
+    customer.dialogue = ns.Data.Dialogue.Line(customer, "offer", {
         offer = U.comma(customer.offer),
         item = (db.inventory[customer.itemUid] or {}).name or "it",
     })
@@ -347,9 +392,8 @@ function C.Dismiss(index)
     return true, customer
 end
 
-function C.LeaveDialogue(customer, lineKey)
-    local def = C.Personality(customer)
-    return ns.Data.PersonalityLine(def, lineKey or "leave", {})
+function C.LeaveDialogue(customer, lineKey, flags)
+    return ns.Data.Dialogue.Line(customer, lineKey or "leave", nil, flags)
 end
 
 function C.RecordVisit(customer, result, text)

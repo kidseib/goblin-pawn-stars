@@ -2,6 +2,194 @@
 
 All notable changes to Goblin Pawn Stars. Format loosely follows Keep a Changelog.
 
+## [Unreleased]
+
+Development continues on the `refinement-polish` branch; `main` stays at 1.8.0 until the
+owner merges. Nothing below is released yet.
+
+## [1.9.0] — 2026-11-28
+
+The first build cut from `refinement-polish`: everything below is in
+`GoblinPawnStars-1.9.0.zip`, and `main` still carries 1.8.0.
+
+### Added
+
+- **The Curator's Request.** Once a week the museum asks for a themed trio — the
+  tinkerer's shelf wants ore, a gem and a recipe, the field surgeon's table wants an herb,
+  a flask and cloth, and so on through four themes that between them cover all twelve
+  stock categories. Hand over a piece from stock (never gold) and the request advances;
+  three of three turns it into a permanent display in the collection plus a small
+  permanent offer bonus, capped at +3% so it can never be farmed into a runaway economy.
+  Every donated piece still pays standing, so a week the player cannot finish costs
+  nothing but the stock they chose to give. The request is a rotation over the real
+  calendar week — no timer, no polling — it expires with the week, the perk survives, and
+  the save keeps four small fields (`week`, up to three slot entries, a finished-commission
+  count and the last plaque) behind an additive, sanitized default. Handled from the Deed
+  tab as a three-slot strip under the collection, with a tooltip that lists the trio and
+  what is ready on the shelves.
+
+- **The sidewalk A-board.** Each shop day the shop can chalk one advertised line. The
+  dashboard's TODAY card offers two lines drawn from what is actually on the shelves —
+  different every day and deterministic, so a reload or relog cannot reroll a bad pair —
+  and chalking one is the day's decision. Every sale of that category then pays the
+  placard's lift (8–16%, with bulk goods getting more than gems and weapons) and the wait
+  for the next customer drops by about 14%, because advertising is footfall. Nothing is
+  pre-paid: the lift rides on a completed sale, the negotiation window states it beside the
+  category before the player names a price, and a flat double-or-nothing wager still pays
+  exactly the figure it quoted. The board clears when the day changes; what is saved is
+  `{ day, key }` and the percentage is derived from `Data/Board.lua`, so no number can
+  drift and an old save needs nothing but an additive default.
+- **Special orders from regulars.** A remembered customer can now come back wanting
+  something specific: one shelf of goods (gems, herbs, recipes...), a stated budget
+  ("up to 1,684 credits") and a deadline of two shop days. The wanted shelf is chosen
+  from what the shop is shortest of, preferring what the wholesaler is currently
+  offering, so the order is an errand the player can actually run. Turning up with it
+  pays 1.35x live market value inside the named budget, +8 reputation and extra
+  goodwill; two delivered orders make that customer a **patron**, with a small
+  permanent lift on what they will pay. Letting the deadline pass costs 4 reputation,
+  one remembered visit and a two-day sulk, and the regular stays on the books — a real
+  cost, never a catastrophe. Orders live in `db.shop.orders`, capped at three, cleaned
+  by an additive `Persist.normalize` pass and deliberately stripped from journal
+  snapshots. The `Customers` tab shows the request and its urgency in the existing
+  wanted panel, in the queue row and at the counter, plus an order-greeting and
+  order-acceptance pool for every archetype.
+- **Regulars: customers who remember the shop.** A sale that met the customer's own
+  hidden ceiling is remembered — name, archetype, race and visit count — in
+  `db.shop.regulars`, and that person can walk back in later instead of a stranger.
+  Returning visitors keep their identity and say so in their own voice ("You again. I
+  have been watching this place."), get one extra haggling round from their second
+  visit, and pay a 5% loyalty premium from their fourth. The list is capped at three
+  faces, weighting favours the people who come most often, and the doorway never turns
+  into a private club (30% ceiling). Every credit still comes from a sale — the premium
+  only raises what a returning customer will pay for stock.
+- **Customers who read the room.** Every archetype used to talk from one pool per
+  moment, so the third visit from the same personality sounded like the first. Greetings,
+  haggling pushback, refusals and walk-aways now come from contextual pools that know the
+  piece on the counter: the preferred-category greeting, the "good quality" greeting, the
+  rich-offer acceptance, the over-reach and insulted refusals, the furious walk-away. All
+  of it lives in one data file (`Data/Dialogue.lua`), 6 pools x 9 archetypes x 2 lines,
+  with a generic fallback so no personality can ever render a blank frame.
+- **Customer dialogue remembers what was just said.** The last six chosen lines are kept
+  in the save as small packed indices (no strings, no growth beyond six) and skipped while
+  another line is available, so consecutive visitors, and even consecutive rounds with
+  the same customer, cannot repeat. A relog keeps the memory, so the first customer after
+  a restart does not repeat the last one from before it.
+- **Reputation milestones with real perks.** Reputation used to be a number beside the
+  shop name and a small price modifier, so a lifetime of good deals felt like filling a
+  bar. Four milestones now unlock concrete perks, in order: **Known** (100) one extra
+  waiting slot, **Respected** (250) +2% rare customers, **Trusted** (500) one extra
+  haggling round, **Legendary** (800) +5% on every offer. Perks are cumulative, and the
+  Dashboard reputation tile lists all four, unlocked or not, when you hover it.
+
+### Added
+
+- **Double or nothing.** The Desperate Buyer can now bet their own purse on one flip. A
+  `Double or nothing` button appears beside the counteroffer (it states the odds and the
+  prize; the tooltip spells out both outcomes and the standing cost). Win and they pay the
+  most they would ever have paid; lose and they pay 80% of the offer on the table and the
+  shop's name takes a 2-point knock. The odds are honest and shaped so the wager is worth
+  about 94% of simply accepting — tempting, never the correct play — and the prize caps at
+  twice the safe offer so a big hidden ceiling cannot make it free money. One wager per
+  customer, remembered on the customer record the save already carries, so reloading cannot
+  reroll a lost flip. The sale itself is an ordinary completed sale: one virtual unit leaves
+  the shelves and the credits come from the customer. It settles flat at the figure on the
+  button — a matching daily request is still satisfied, but its bonus is never folded into a
+  wager the player already agreed to.
+- **Counter streak — the clean deal.** Every counteroffer that lands now fills a small
+  meter in the negotiation window's title bar (`STREAK 3/5`, gold from the first landed
+  counter, then `CLEAN DEAL +10% next` when the perk arms). Five landed counters in a row arm one clean deal: the next
+  counter that lands pays 10% over the agreed price (the customer rounds up), adds 2
+  reputation, flashes the payout banner and reads `Clean deal!` in the feedback line —
+  then the meter resets to zero. The streak is session-only and deliberately not saved,
+  so it cannot be banked across a relog; a botched counter clears the meter but keeps a
+  perk that was already earned. The bonus only ever rides on a completed sale (the unit
+  still leaves through `Inventory.Remove`), is clamped by `Data/Streak.maxBonus`, and is
+  spent exactly once — roughly one sale in five good haggles, never stackable.
+- **Deed and reputation ceremony.** Crossing a reputation tier, and completing any deed,
+  now fires a 1.25-second celebration — three pulsing icons on the existing toast panel,
+  the native achievement fanfare and a one-line toast — instead of only a chat message.
+  The shop also gains a permanent visual flag: one **SHOP STANDING** pip in the sidebar
+  per tier reached, with a tooltip listing every tier earned or missing. The flag travels
+  in `db.shop.celebratedTier` (additive, clamped, 0 on old saves), so a relog restores the
+  pips and never replays the fanfare.
+- **Patron status is a relationship now, not a footnote.** Two delivered orders
+  still make a regular a patron, but what that buys has teeth: their orders carry a
+  23% larger implied budget (3.2x the tier budget instead of 2.6x), one extra shop day
+  to fill them, and they pay 1.5x live market value for the shelf they asked for
+  instead of 1.35x. Delivering to one is worth 12 reputation instead of 8 and two
+  remembered visits instead of one, and their standing offer lift went from 2% to 4%.
+  The part a player feels first is the door: a patron takes half again the arrival
+  weight of an ordinary regular and asks for something 75% of the time instead of 50%,
+  and the moment they are promoted they hand over a bigger order, so the milestone
+  immediately becomes something to do. Patrons also greet the shop in their own voice —
+  nine archetypes x 2 new lines — and read as `Patron order` in the wanted panel and as
+  a gold `Patron` badge in the queue. Still bounded: one order per regular, three open
+  at once, every credit from a completed sale.
+- **Special-order awareness outside the Customers tab.** A single chip in the shop's
+  title bar names the shelf and the days left, turns red on the last day, carries a
+  tooltip with who wants what for how much, and opens the Customers tab when clicked.
+  It is the one strip that is always on screen, so stocking, buying wholesale or
+  watching the day clock no longer hides a pending deadline. Hidden when nothing is
+  open, sized to its own text, refreshed by the existing header update.
+
+### Fixed
+
+- **Patron status, deliveries and the sulk day were being wiped on every reload.** The
+  `Persist.normalize` rebuild of `db.shop.regulars` kept only identity and visits, so a
+  patron came back a stranger, finished deliveries reset to zero and a soured regular
+  forgot their cooling-off day — which also silently undid part of iteration 4's save
+  test. The rebuild now carries `patron`, `fulfilled` (clamped 0-99) and `souredDay`
+  additively, and `db.shop.orders` keeps each order's `patron` flag. A save that predates
+  the fields gains none of them.
+- **The `WANTED TODAY` card no longer pushes its own bar out at large fonts.** The bar
+  is anchored to the card's bottom edge instead of at a fixed offset from the top, the
+  text is a bounded box, and when the two lines do not fit at the current font the daily
+  buyer line is dropped first (the order line always survives), with long regular names
+  elided. `Widgets.FitLines` is the pure decision, so the behaviour is tested at normal,
+  large and impossible font sizes. Appearance at 100% scale is unchanged.
+- **The negotiation dialogue no longer jumps or slices words.** The window rewrote its
+  font string every second, which re-wrapped the same sentence and could clip a long line
+  mid-word; it is now written only when the text actually changes, wraps to at most three
+  lines, and never shows an empty quote pair when a customer has nothing to say.
+- Greeting text now refreshes with the customer and the item, instead of holding the
+  previous visit's line until the next tick.
+
+### Changed
+
+- **Shop events no longer repeat back to back.** The last two events are remembered in
+  the save as two small indices and skipped while at least three candidates remain, so
+  the same crisis cannot fire twice in a row or alternate A-B-A for an evening. A relog
+  no longer immediately repeats the event you just dismissed.
+- Event memory records the event that actually happened rather than the one drawn: a
+  draw with nothing to build from falls back to another event, and the fallback is what
+  gets remembered.
+
+### Verified
+
+- 83 headless tests (three new for this pass: patron status and order history survive a
+  reload, a patron's order is bigger/longer/better paid with the premium reaching the
+  hidden ceiling, and the order card fits its own card at any font size), `npm run check`
+  at exit 0 (**64 files, 20,523 lines**), UI smoke green (including new assertions that
+  the title-bar chip names the shelf and escalates on the last day, and that the card's
+  text box clears its bottom-anchored bar), and a six-seed on/off/ignored/patron-disabled
+  probe plus both sims. **Not run in the live client.**
+- 80 headless tests (five new for this pass: special orders only come from proven
+  regulars, a delivered order pays over market value and grows the relationship, two
+  deliveries make a patron, a lapsed order costs a little goodwill and nothing
+  catastrophic, and orders survive saves while the journal omits them), `npm run check`
+  at exit 0 (**64 files, 20,121 lines**), UI smoke green, and both sims run: the
+  30-minute probe and the four-seed campaign probe. **Not run in the live client.**
+- 75 headless tests (four new: only a done deal makes a regular, the list stays bounded,
+  returning customers keep their identity and earn loyalty, and regulars survive a save
+  while the journal fallback deliberately omits their names) — plus the four from the
+  dialogue pass and the full suite below.
+- 71 headless tests (four new for this pass: every archetype x every situation, pool
+  selection and fallbacks, anti-repeat determinism with the memory round-tripped through
+  a save, and old/broken saves), `npm run check` and `npm test` at exit 0, UI smoke
+  green, and both simulations running: the 30-minute probe reaches 41 sales, tier 2 and
+  reputation 167, and the four-seed campaign probe reaches all three deed notes on all
+  four seeds. **Not run in the live client.**
+
 ## [1.8.0] — 2026-11-28
 
 Saving to the macro journal works on a shop that has actually been played, and a save

@@ -586,6 +586,307 @@ function __smoke()
         end
     end)
 
+    attempt("counter streak meter and milestone ceremony", function()
+        local UI = __NS.UI
+        local db = __NS.DB.Get()
+        __NS.Streak.Reset()
+        __NS.Inventory.Add({
+            id = 2590, name = "Streak Cloth", quality = 1, ilvl = 5,
+            classID = 7, subclassID = 5, category = "cloth", value = 90,
+        })
+        db.shop.current = nil
+        db.shop.waiting = {}
+        __NS.Customers.TrySpawn({ personality = "trader" })
+        assert(__NS.Customers.StartNegotiation(1), "the streak customer did not arrive")
+        UI.Open()
+        UI.Negotiation.Show()
+
+        local api = UI.Negotiation
+        assert(api.StreakText and api.StreakBar, "the negotiation window has no streak meter")
+        assert(api.StreakText():find("NO STREAK", 1, true), "a fresh streak does not read 0")
+
+        __NS.Streak.Hit()
+        __NS.Streak.Hit()
+        UI.Negotiation.Refresh()
+        assert(api.StreakText():find("2/", 1, true) and not api.StreakText():find("NO STREAK", 1, true),
+            "the meter did not follow the streak: " .. tostring(api.StreakText()))
+
+        for _ = 1, __NS.Streak.Threshold() do __NS.Streak.Hit() end
+        UI.Negotiation.Refresh()
+        assert(api.StreakText():find("CLEAN DEAL", 1, true),
+            "an armed clean deal is not announced: " .. tostring(api.StreakText()))
+
+        -- The celebration panel is built lazily and must not throw or leave
+        -- itself on the stack after its one-second beat.
+        assert(UI.Celebrate("Respected", "250 reputation · an extra haggling round",
+            "Interface\\Icons\\INV_Misc_Coin_01"), "the celebration did not build")
+
+        local header = UI.Header
+        assert(header and header.pips, "the sidebar has no standing pips")
+        db.shop.celebratedTier = 2
+        UI.Refresh()
+        assert(header.pips[1]:IsShown() and header.pips[2]:IsShown(),
+            "earned standing pips stay hidden")
+        assert(#header.pips < 3 or not header.pips[3]:IsShown(),
+            "an unearned standing pip is shown")
+        assert(header.standingCaption:IsShown(), "the standing caption stays hidden")
+        db.shop.celebratedTier = 0
+        UI.Refresh()
+        assert(not header.pips[1]:IsShown(), "standing pips outlive their flag")
+        __NS.Streak.Reset()
+    end)
+
+    attempt("double or nothing is offered, stated and paid by the window", function()
+        local UI = __NS.UI
+        local db = __NS.DB.Get()
+        db.shop.request = nil
+        db.shop.current = nil
+        db.shop.waiting = {}
+        __NS.Inventory.Add({
+            id = 2610, name = "Wager Cloth", quality = 2, ilvl = 12,
+            classID = 7, subclassID = 5, category = "cloth", value = 120,
+        })
+        assert(__NS.Customers.TrySpawn({ personality = "desperate" }),
+            "the desperate customer did not arrive")
+        assert(__NS.Customers.StartNegotiation(1), "the wager negotiation did not start")
+        local customer = __NS.Negotiation.Active()
+        customer.offer = 40
+        customer.maxPay = 220
+        UI.Open()
+        UI.Negotiation.Show()
+
+        local button = UI.Negotiation.WagerButton()
+        assert(button, "the wager control is not exposed")
+        assert(button:IsShown(), "the wager is hidden for a desperate buyer")
+        local label = button.label and button.label:GetText() or ""
+        assert(label:find("Double", 1, true) and label:find("%", 1, true),
+            "the wager button does not state its odds: " .. label)
+
+        local terms = __NS.Gamble.Terms(customer)
+        assert(terms and terms.prize > customer.offer, "the button has no terms behind it")
+
+        local before = db.credits or 0
+        local original = __NS.Util.chance
+        __NS.Util.chance = function() return true end
+        button:GetScript("OnClick")(button, "LeftButton")
+        __NS.Util.chance = original
+
+        local delta = (db.credits or 0) - before
+        assert(delta == terms.prize,
+            "the wager paid " .. tostring(delta) .. " instead of " .. tostring(terms.prize))
+        local shown = UI.Negotiation.PayoutText()
+        assert(shown == "+" .. __NS.Util.comma(delta) .. " gc",
+            "the wager banner " .. tostring(shown) .. " != credits added")
+        assert(not __NS.Negotiation.Active(), "the wager did not close the visit")
+
+        -- A customer who cannot gamble must not see the control at all.
+        db.shop.current = nil
+        db.shop.waiting = {}
+        assert(__NS.Customers.TrySpawn({ personality = "trader" }), "no trader")
+        assert(__NS.Customers.StartNegotiation(1), "the trader negotiation did not start")
+        UI.Negotiation.Show()
+        UI.Negotiation.Refresh()
+        assert(not button:IsShown(), "the wager is offered to a customer who cannot gamble")
+        __NS.Negotiation.Close()
+        UI.Refresh()
+    end)
+
+    attempt("the a-board is chalked from the dashboard and pays in the window", function()
+        local UI = __NS.UI
+        local db = __NS.DB.Get()
+        db.shop.board = nil
+        db.shop.current = nil
+        db.shop.waiting = {}
+        db.shop.request = nil
+        db.inventory = {}
+        __NS.Inventory.Add({ id = 2630, name = "Board Bolt", quality = 2, ilvl = 12,
+            classID = 7, subclassID = 5, category = "cloth", value = 120 })
+        __NS.Inventory.Add({ id = 2631, name = "Board Gem", quality = 2, ilvl = 12,
+            classID = 3, subclassID = 0, category = "gem", value = 160 })
+
+        UI.Open()
+        UI.ShowTab("dashboard")
+        local def = UI.Tabs.dashboard
+        assert(def and def.api and def.api.Refresh, "the dashboard did not build")
+        def.api.Refresh()
+
+        local shown = 0
+        for _, button in ipairs(def.api.boardButtons or {}) do
+            if button:IsShown() then shown = shown + 1 end
+        end
+        assert(shown == 2, "the board did not offer two lines, offered " .. tostring(shown))
+
+        local button = def.api.boardButtons[1]
+        assert(type(button.placard) == "table", "the board button has no placard behind it")
+        -- The button forgets its placard once the line is chalked, so keep the key.
+        local pickedKey = button.placard.key
+        local label = button.label and button.label:GetText() or ""
+        assert(label:find("%+%d+%%"), "the board button does not state its lift: " .. label)
+        assert(button:GetScript("OnEnter") ~= nil, "the board line has no tooltip")
+
+        button:GetScript("OnClick")(button)
+        local board = __NS.Board.Active()
+        assert(board and board.key == pickedKey, "chalking the board did nothing")
+        def.api.Refresh()
+        assert(def.api.boardLine:IsShown(), "the chalked line is not shown on the dashboard")
+        assert((def.api.boardLine:GetText() or ""):find("%+"),
+            "the chalked line states no lift: " .. tostring(def.api.boardLine:GetText()))
+        assert(not def.api.boardButtons[2]:IsShown(),
+            "the board still offers a second line after being chalked")
+        assert(def.api.boardHint:IsShown(), "the board says nothing about the shelves")
+
+        -- The window states the lift before the player agrees, and the sale pays it.
+        assert(__NS.Customers.TrySpawn({ personality = "trader" }), "no customer")
+        assert(__NS.Customers.StartNegotiation(1), "the negotiation did not start")
+        local customer = __NS.Negotiation.Active()
+        local wanted
+        for _, record in pairs(db.inventory) do
+            if record.category == board.key then wanted = record end
+        end
+        assert(wanted, "the chalked line has no stock to sell")
+        customer.itemUid = wanted.uid
+        customer.offer = 100
+        db.shop.request = {
+            day = __NS.Util.today(),
+            category = board.key == "gem" and "cloth" or "gem",
+            bonus = 0.2, fulfilled = false,
+        }
+        UI.Negotiation.Show()
+        local summary = __NS.Negotiation.Summary()
+        assert(summary and summary.board > 0, "the window does not see the board lift")
+
+        local before = db.credits or 0
+        local ok, payload = __NS.Negotiation.Accept()
+        assert(ok and payload, "the featured sale did not complete")
+        local expected = math.max(1, __NS.Util.floor(100 * (1 + board.bonus)))
+        assert(payload.price == expected and (db.credits - before) == expected,
+            "the featured sale paid " .. tostring(db.credits - before)
+            .. " instead of " .. tostring(expected))
+        UI.Refresh()
+    end)
+
+    attempt("the curator's request is handed over from the deed tab", function()
+        local UI = __NS.UI
+        local db = __NS.DB.Get()
+        local savedInventory = db.inventory
+        db.campaign.payments = 1
+        db.museum.unlocked = true
+        db.museum.curator = { week = 0, donated = {}, done = 0 }
+        db.inventory = {}
+
+        local theme = __NS.Curator.Theme()
+        for index, slot in ipairs(theme.slots) do
+            __NS.Inventory.Add({ id = 7300 + index, name = "Curator Smoke Piece " .. index,
+                quality = 2, ilvl = 24, classID = 15, subclassID = 0,
+                category = slot.category, value = 120 })
+        end
+
+        UI.Open()
+        UI.ShowTab("deed")
+        local def = UI.Tabs.deed
+        assert(def and def.api and def.api.Refresh, "the deed tab did not build")
+        def.api.Refresh()
+
+        local buttons = def.api.curatorButtons or {}
+        assert(#buttons == 3, "the curator strip does not show three slots")
+        assert(def.api.curatorCaption and def.api.curatorCaption:IsShown(),
+            "the curator strip caption is hidden")
+        local caption = def.api.curatorCaption:GetText() or ""
+        assert(caption:find("CURATOR", 1, true), "the curator strip says nothing: " .. caption)
+        assert(caption:find(theme.name, 1, true),
+            "the strip does not name this week's request: " .. caption)
+
+        local first = buttons[1]
+        assert(type(first.slotKey) == "string", "the first curator slot has no category")
+        assert(first:GetScript("OnEnter") ~= nil, "a curator slot has no tooltip")
+        assert(first:GetScript("OnClick") ~= nil, "a curator slot is not clickable")
+
+        local credits = db.credits
+        first:GetScript("OnClick")(first)
+        assert(__NS.Curator.Donated(first.slotKey), "clicking a curator slot donated nothing")
+        assert(db.credits == credits, "the curator donation created credits")
+        def.api.Refresh()
+        local progress = def.api.curatorCaption:GetText() or ""
+        assert(progress:find("1/3", 1, true), "the strip does not show the one piece it has: " .. progress)
+
+        for index = 2, 3 do
+            local button = buttons[index]
+            button:GetScript("OnClick")(button)
+        end
+        assert(__NS.Curator.Completed(), "the request did not complete from the panel")
+        def.api.Refresh()
+        assert((def.api.curatorCaption:GetText() or ""):find("complete", 1, true),
+            "the panel does not say the request is filled")
+        assert(__NS.Curator.Bonus() >= __NS.Data.Curator.perCompletion - 1e-9,
+            "the finished request paid no offer bonus")
+
+        db.inventory = savedInventory
+        UI.Refresh()
+    end)
+
+    attempt("title bar announces a pending special order", function()
+        local db = __NS.DB.Get()
+        local UI = __NS.UI
+        UI.Open()
+        db.shop.orders = {}
+        UI.Refresh()
+        local chip = UI.Header and UI.Header.orderChip
+        assert(chip, "the title bar has no order chip")
+        assert(not chip:IsShown(), "the order chip shows with no order open")
+
+        db.stats.shopDays = 0
+        db.shop.orders = { {
+            name = "Wren", personality = "trader", category = "gem", label = "Gems",
+            budget = 1684, placedDay = 0, dueDay = 2,
+        } }
+        UI.Refresh()
+        assert(chip:IsShown(), "the order chip stays hidden while an order is open")
+        local text = chip.label:GetText()
+        assert(text:find("ORDER", 1, true) and text:find("Gems", 1, true) and text:find("2d", 1, true),
+            "the order chip does not name the shelf and the days left: " .. tostring(text))
+
+        db.shop.orders[1].dueDay = 0
+        UI.Refresh()
+        assert(chip.label:GetText():find("last day", 1, true),
+            "the order chip does not escalate on the last day")
+
+        db.shop.orders = {}
+        UI.Refresh()
+        assert(not chip:IsShown(), "the order chip did not clear after the order")
+    end)
+
+    attempt("order card keeps its bar anchored inside the card", function()
+        __NS.UI.Open()
+        __NS.UI.ShowTab("customers")
+        local def = __NS.UI.Tabs.customers
+        assert(def and def.api, "the customers tab did not build")
+        def.api.Refresh()
+        local text, bar = def.api.requestText, def.api.requestBar
+        assert(text and bar, "the order card is not exposed")
+        local function hasPoint(frame, point)
+            for _, anchor in ipairs(frame.__points or {}) do
+                if anchor.point == point then return anchor end
+            end
+            return nil
+        end
+        local bottom = hasPoint(text, "BOTTOMRIGHT")
+        assert(bottom, "the order text is not bounded to the card bottom")
+        local barPoint = hasPoint(bar, "BOTTOMLEFT")
+        assert(barPoint, "the order bar is not anchored to the card bottom")
+        -- SetPoint is recorded as (point, ...): a two-argument anchor stores x in
+        -- [1] and y in [2], a relative anchor stores them in [3] and [4].
+        local function offsetY(anchor)
+            if anchor[4] ~= nil then return anchor[4] end
+            if type(anchor[1]) == "number" and anchor[2] ~= nil then return anchor[2] end
+            return 0
+        end
+        local textGap = offsetY(bottom)
+        local barTop = offsetY(barPoint) + (bar:GetHeight() or 0)
+        assert(textGap > barTop,
+            string.format("the bounded order text overlaps the bar (%s vs %s)",
+                tostring(textGap), tostring(barTop)))
+    end)
+
     attempt("every market event", function()
         for _, event in ipairs(__NS.Data.MarketEvents) do
             __NS.Market.StartEvent(event.key)

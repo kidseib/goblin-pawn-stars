@@ -2470,6 +2470,1495 @@ function D.Run()
         if not ok then error(err, 0) end
     end)
 
+    -----------------------------------------------------------------------
+    test("shop events do not repeat back to back", function()
+        withScratch(nil, function(scratch)
+            local previous
+            for _ = 1, 14 do
+                local def = ns.Data.EncounterPick(scratch.tier, scratch.shop.encounterRecent)
+                expect(def, "no event could be picked at tier 1")
+                expect(def.key ~= previous, "the same event fired twice in a row: " .. tostring(def.key))
+                ns.Encounters.Remember(ns.Data.EncounterIndex[def.key])
+                previous = def.key
+            end
+            expect(#scratch.shop.encounterRecent <= 2, "the recency list grew without bound")
+
+            -- Deterministic guard: whatever the dice do, an event listed as recent
+            -- must not be drawn again while the tier still has other candidates.
+            local blockedIndex = ns.Data.EncounterIndex.thief
+            for _ = 1, 30 do
+                local def = ns.Data.EncounterPick(1, { blockedIndex })
+                expect(def, "the recency filter starved the pool")
+                expect(def.key ~= "thief", "an event that just happened was drawn again")
+            end
+
+            ns.Inventory.Add({
+                id = 4500, name = "Brass Key", quality = 2, ilvl = 20,
+                classID = 15, subclassID = 0, category = "misc", value = 90,
+            })
+            ns.Encounters.Trigger("thief")
+            expectEqual(scratch.shop.encounterRecent[1], ns.Data.EncounterIndex.thief,
+                "a triggered event was not remembered as it happened")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("reputation milestones unlock real perks", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 1
+            scratch.reputation = 0
+            local baseSlots = ns.Shop.WaitingSlots()
+            local baseRare = ns.Shop.RareChance()
+            expectEqual(ns.Shop.ReputationPerks().count, 0, "perks unlocked at zero reputation")
+            expectEqual(ns.Shop.ReputationLabel(), "Nobody", "the label drifted from the milestone table")
+
+            scratch.reputation = 120
+            expectEqual(ns.Shop.ReputationLabel(), "Known", "the first milestone did not unlock")
+            expectEqual(ns.Shop.WaitingSlots(), baseSlots + 1, "Known did not add its waiting slot")
+
+            scratch.reputation = 260
+            expect(ns.Shop.RareChance() > baseRare, "Respected did not raise the rare chance")
+            expectEqual(ns.Shop.ReputationPerks().patience, 0, "patience unlocked before Trusted")
+
+            ns.Inventory.Add({
+                id = 7100, name = "Test Blade", quality = 3, ilvl = 40,
+                classID = 2, subclassID = 7, category = "weapon", value = 500,
+            })
+            ns.Customers.TrySpawn({ personality = "trader" })
+            local early = scratch.shop.waiting[#scratch.shop.waiting]
+            expect(early, "no customer was generated")
+            -- Rare customers get one extra round of their own; strip it so the
+            -- assertion measures the reputation perk and not a lucky roll.
+            local function withoutRare(customer)
+                return customer.patienceMax - ((customer.rare and 1) or 0)
+            end
+            expectEqual(withoutRare(early), 4, "Trusted changed patience too early")
+
+            scratch.reputation = 520
+            ns.Customers.TrySpawn({ personality = "trader" })
+            local trusted = scratch.shop.waiting[#scratch.shop.waiting]
+            expect(trusted, "no customer was generated at Trusted")
+            expectEqual(withoutRare(trusted), withoutRare(early) + 1,
+                "Trusted did not add its haggling round")
+
+            scratch.reputation = 820
+            expectEqual(ns.Shop.ReputationPerks().offer, 0.05, "Legendary lost its offer bonus")
+            expectEqual(ns.Shop.ReputationPerks().count, 4, "earlier perks were dropped")
+            expectEqual(ns.Shop.ReputationLabel(), "Legendary", "the top milestone is not Legendary")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("every personality speaks in every situation", function()
+        local keys = { "greet", "offer", "accept", "refuse", "leave" }
+        local real = ns.db
+        for _, personality in ipairs(ns.Data.Personalities) do
+            ns.db = ns.DB.Scratch()
+            ns.db.tier = 3
+            -- A preferred, high-quality piece so the contextual pools are used.
+            local category = personality.prefer and personality.prefer[1] or "misc"
+            ns.Inventory.Add({
+                id = 8000, name = "Dialogue Test Piece", quality = 4, ilvl = 60,
+                classID = 15, subclassID = 0, category = category, value = 900,
+            })
+            local ok, err = pcall(function()
+                local customer = ns.Customers.TrySpawn({ personality = personality.key })
+                expect(customer, "no customer for " .. personality.key)
+                for _, key in ipairs(keys) do
+                    local line = ns.Data.Dialogue.Line(customer, key,
+                        { counter = "120", price = "340" })
+                    expect(type(line) == "string" and #line > 0,
+                        personality.key .. "/" .. key .. " produced an empty line")
+                    expect(#line <= 200, personality.key .. "/" .. key .. " line is too long: " .. line)
+                    expect(not line:find("{", 1, true),
+                        personality.key .. "/" .. key .. " left a placeholder: " .. line)
+                end
+            end)
+            ns.db = real
+            if not ok then error(err, 0) end
+        end
+    end)
+
+    -----------------------------------------------------------------------
+    test("dialogue picks the contextual pool and falls back cleanly", function()
+        withScratch(nil, function(scratch)
+            local personality = ns.Data.PersonalityByKey.expecting or ns.Data.Personalities[2]
+            scratch.tier = 2
+            local prefer = personality.prefer[1]
+            ns.Inventory.Add({
+                id = 8100, name = "Context Gem", quality = 4, ilvl = 50,
+                classID = 15, subclassID = 0, category = prefer, value = 600,
+            })
+            local customer = ns.Customers.TrySpawn({ personality = personality.key })
+            expect(customer, "no customer was generated")
+            local name = ns.Data.Dialogue.Explain(customer, "greet")
+            expectEqual(name, "greetPrefer", "the preferred category did not select its pool")
+
+            -- Unknown archetype: no voice of its own, so the generic fallback speaks.
+            local stranger = { personality = "not_a_real_archetype", patience = 1,
+                patienceMax = 1, offer = 10, itemUid = 99999 }
+            local fallbackName = ns.Data.Dialogue.Explain(stranger, "greet")
+            expectEqual(fallbackName, "fallback", "an unknown personality did not fall back")
+            local line = ns.Data.Dialogue.Line(stranger, "greet")
+            expect(#line > 0, "the fallback produced an empty line")
+
+            -- Missing item context must not throw and must still speak.
+            local itemless = { personality = personality.key, patience = 2,
+                patienceMax = 3, offer = 0, itemUid = 123456 }
+            local ok, text = pcall(ns.Data.Dialogue.Line, itemless, "offer")
+            expect(ok, "a missing item broke dialogue: " .. tostring(text))
+            expect(#text > 0, "a missing item produced an empty line")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("dialogue does not repeat the last line and stays bounded", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            local prefer = "misc"
+            ns.Inventory.Add({
+                id = 8200, name = "Repeat Guard Piece", quality = 4, ilvl = 40,
+                classID = 15, subclassID = 0, category = prefer, value = 500,
+            })
+            local customer = ns.Customers.TrySpawn({ personality = "collector" })
+            expect(customer, "no customer was generated")
+
+            local seen = {}
+            local previous
+            for _ = 1, 8 do
+                local line = ns.Data.Dialogue.Line(customer, "offer")
+                expect(line ~= previous, "the same line came back twice in a row: " .. line)
+                seen[line] = true
+                previous = line
+                expect(#scratch.shop.recentLines <= 6, "dialogue memory grew past its bound")
+            end
+            expect(U.count(seen) >= 2, "the two-line pool never varied")
+
+            -- The memory is part of the save, not session state.
+            local before = #scratch.shop.recentLines
+            expect(before > 0, "no memory was written")
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            expectEqual(#ns.DB.Get().shop.recentLines, before,
+                "the dialogue memory did not survive a save round trip")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("dialogue survives old saves and broken customer records", function()
+        -- A save written before the memory existed, plus junk in the new fields.
+        local old = ns.DB.Normalize({
+            credits = 400,
+            shop = { recentLines = "not a table", encounterRecent = { 3, "x", 9, 9 } },
+        })
+        expect(type(old.shop.recentLines) == "table", "a broken memory was not repaired")
+        expectEqual(#old.shop.recentLines, 0, "junk survived in the dialogue memory")
+        expect(#old.shop.encounterRecent <= 2, "the event memory grew past its bound")
+
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            ns.Inventory.Add({
+                id = 8300, name = "Edge Piece", quality = 1, ilvl = 10,
+                classID = 15, subclassID = 0, category = "misc", value = 40,
+            })
+            -- Zero and negative patience, an archetype with an unknown preference.
+            local zero = ns.Customers.TrySpawn({ personality = "impatient" })
+            expect(zero, "no customer was generated")
+            zero.patience = 0
+            expect(#ns.Data.Dialogue.Line(zero, "leave") > 0, "zero patience produced no line")
+            zero.patience = -4
+            expect(#ns.Data.Dialogue.Line(zero, "refuse") > 0, "negative patience produced no line")
+
+            -- An archetype whose preference list names a category no item uses.
+            local odd = ns.Data.PersonalityByKey.suspicious
+            local savedPrefer = odd.prefer
+            odd.prefer = { "not_a_category" }
+            local unknownPrefer = ns.Customers.TrySpawn({ personality = "suspicious" })
+            odd.prefer = savedPrefer
+            expect(unknownPrefer, "no customer was generated")
+            local ok, line = pcall(ns.Data.Dialogue.Line, unknownPrefer, "greet")
+            expect(ok and #line > 0, "an unknown preferred class broke dialogue")
+            expect(not line:find("{", 1, true), "a placeholder survived: " .. tostring(line))
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("only a done deal makes a regular", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            ns.Inventory.Add({
+                id = 9100, name = "Regular Test Blade", quality = 3, ilvl = 30,
+                classID = 2, subclassID = 7, category = "weapon", value = 300,
+            })
+            local customer = ns.Customers.TrySpawn({ personality = "trader", rare = false })
+            expect(customer, "no customer was generated")
+            customer.maxPay = 100
+            expectEqual(ns.Regulars.Remember(customer, 40), nil,
+                "a haggled-down sale created a regular")
+            expectEqual(#scratch.shop.regulars, 0, "a haggled-down sale was remembered")
+            local entry = ns.Regulars.Remember(customer, 95)
+            expect(entry, "a full-price sale did not create a regular")
+            expectEqual(#scratch.shop.regulars, 1, "the regular was not stored")
+            expectEqual(entry.visits, 1, "the first visit counted wrong")
+            ns.Regulars.Remember(customer, 95)
+            expectEqual(#scratch.shop.regulars, 1, "the same customer was stored twice")
+            expectEqual(scratch.shop.regulars[1].visits, 2, "a repeat visit did not count")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("the regular list stays bounded", function()
+        withScratch(nil, function(scratch)
+            for index = 1, 6 do
+                ns.Regulars.Remember({
+                    name = "Shopper " .. index, personality = "trader", maxPay = 100,
+                }, 100)
+            end
+            expectEqual(#scratch.shop.regulars, ns.Data.Regulars.max,
+                "the regular list grew past its cap")
+            expect(#scratch.shop.regulars <= 3, "the cap is not small enough for the save")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("returning customers keep their identity and earn loyalty", function()
+        local firstPatience, firstOffer = ns.Regulars.Loyalty(1)
+        expectEqual(firstPatience, 0, "a first visit already earned patience")
+        expectEqual(firstOffer, 1, "a first visit already earned the offer premium")
+        expectEqual(ns.Regulars.Loyalty(2), 1, "the second visit did not earn a round")
+        local _, third = ns.Regulars.Loyalty(3)
+        expectEqual(third, 1, "the offer premium came before the relationship was earned")
+        local _, fourth = ns.Regulars.Loyalty(4)
+        expect(fourth > 1, "the fourth visit did not earn the offer premium")
+
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            ns.Inventory.Add({
+                id = 9200, name = "Regular Test Ring", quality = 4, ilvl = 40,
+                classID = 4, subclassID = 0, category = "misc", value = 400,
+            })
+            local control = ns.Customers.TrySpawn({ personality = "collector", rare = false })
+            expect(control, "no control customer")
+            local back = ns.Customers.TrySpawn({
+                personality = "collector", rare = false,
+                name = "Old Friend", returning = 3,
+            })
+            expect(back, "no returning customer")
+            expectEqual(back.name, "Old Friend", "the returning customer lost their name")
+            expectEqual(back.returning, 3, "the visit count was not carried")
+            expectEqual(back.patienceMax, control.patienceMax + 1,
+                "a regular did not get their extra haggling round")
+            expectEqual(ns.Regulars.Remember(back, back.maxPay).visits, 1,
+                "the memory started a second entry for a new face")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("regulars survive saves, junk is dropped and the journal omits them", function()
+        local repaired = ns.DB.Normalize({
+            shop = {
+                regulars = {
+                    { name = "Ghost", personality = "no_such_archetype" },
+                    "junk",
+                    { name = "", personality = "trader" },
+                },
+            },
+        })
+        expectEqual(#repaired.shop.regulars, 0, "invalid regulars survived normalization")
+
+        withScratch(nil, function(scratch)
+            scratch.tier = 1
+            ns.Regulars.Remember({
+                name = "Keeper", personality = "collector", maxPay = 50, race = "Orc",
+            }, 50)
+            expectEqual(#scratch.shop.regulars, 1, "the regular was not stored")
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            local list = ns.DB.Get().shop.regulars
+            expectEqual(#list, 1, "the regular did not survive a save round trip")
+            expectEqual(list[1].name, "Keeper", "the regular's name did not survive")
+            local snapshot = ns.DB.Snapshot()
+            expectEqual(#snapshot.shop.regulars, 0,
+                "the journal snapshot carries the regular names")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("special orders only come from proven regulars", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            ns.Inventory.Add({ id = 9401, name = "Order Test Ring", quality = 3, ilvl = 30,
+                classID = 4, subclassID = 0, category = "misc", value = 300 })
+            ns.Regulars.Remember({ name = "Fresh Face", personality = "collector", maxPay = 200,
+                race = "Orc", class = "Warrior", occupation = "Smith" }, 200)
+            local entry = ns.Regulars.List()[1]
+            expect(entry, "the regular was not remembered")
+            -- The threshold is data, so the test proves the gate rather than the
+            -- current number.
+            local threshold = ns.Data.Regulars.orderMinVisits
+            ns.Data.Regulars.orderMinVisits = 2
+            expectEqual(ns.Regulars.PlaceOrder(entry), nil,
+                "a regular below the visit threshold was allowed to order")
+            ns.Data.Regulars.orderMinVisits = threshold
+
+            entry.visits = 3
+            local order = ns.Regulars.PlaceOrder(entry)
+            expect(order, "a proven regular placed no order")
+            expect(ns.Data.CategoryNames[order.category], "the order names no real shelf")
+            expect(order.budget > 0, "the order has no implied budget")
+            expectEqual(order.dueDay, (scratch.stats.shopDays or 0) + ns.Data.Regulars.orderDays,
+                "the order has the wrong deadline")
+            expectEqual(#ns.Regulars.Orders(), 1, "the order was not stored")
+            expectEqual(ns.Regulars.PlaceOrder(entry), nil,
+                "the same regular placed two orders at once")
+            -- The empty shelf is what makes it an errand rather than a formality.
+            expectEqual(ns.Regulars.StockFor(order.category), nil,
+                "the wanted shelf was already in stock")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a delivered special order pays over market value and grows the relationship", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 3
+            scratch.credits = 500
+            local record = ns.Inventory.Add({ id = 9402, name = "Wanted Scepter", quality = 4, ilvl = 60,
+                classID = 4, subclassID = 0, category = "gem", value = 500 })
+            expect(record, "no stock for the order")
+            local market = ns.Market.Value(record)
+
+            ns.Regulars.Remember({ name = "Patron Test", personality = "merchant", maxPay = 500,
+                race = "Human", class = "Mage", occupation = "Trader" }, 500)
+            local entry = ns.Regulars.List()[1]
+            entry.visits = 3
+            local order = ns.Regulars.PlaceOrder(entry, "gem")
+            expect(order, "no order was placed")
+
+            local reputationBefore = scratch.reputation
+            local customer = ns.Customers.TrySpawn({
+                name = entry.name, personality = "merchant", returning = 3,
+                order = order, record = record, orderBudget = order.budget,
+            })
+            expect(customer, "the order customer did not arrive")
+            expect(customer.order, "the customer is not carrying the order")
+            expectEqual(customer.orderCategory, "gem", "the order lost its shelf")
+            expect(customer.maxPay > market, "the order ceiling is not a premium")
+            expect(customer.offer >= customer.maxPay * 0.85,
+                "the order opened like an ordinary haggle")
+
+            expect(ns.Customers.StartNegotiation(1), "the order customer could not be served")
+            local ok, payload = ns.Negotiation.Accept()
+            expect(ok, "accepting the order offer failed")
+            expect(payload.price > market, "the delivered order did not beat market value")
+            expectEqual(#ns.Regulars.Orders(), 0, "the delivered order was not cleared")
+            expectEqual(entry.fulfilled, 1, "the delivery was not counted")
+            expect(entry.visits > 3, "delivering did not add goodwill")
+            expect(scratch.reputation > reputationBefore, "delivering earned no reputation")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("two delivered orders make a patron", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 3
+            scratch.credits = 500
+            ns.Inventory.Add({ id = 9403, name = "Patron Gem One", quality = 3, ilvl = 40,
+                classID = 4, subclassID = 0, category = "gem", value = 300 })
+            ns.Inventory.Add({ id = 9404, name = "Patron Gem Two", quality = 3, ilvl = 41,
+                classID = 4, subclassID = 0, category = "gem", value = 320 })
+            ns.Regulars.Remember({ name = "Patron Twin", personality = "trader", maxPay = 300,
+                race = "Orc" }, 300)
+            local entry = ns.Regulars.List()[1]
+            entry.visits = 5
+
+            for round = 1, 2 do
+                local order = ns.Regulars.PlaceOrder(entry, "gem")
+                expect(order, "order " .. round .. " was not placed")
+                local record = ns.Regulars.StockFor("gem")
+                expect(record, "no stock left to deliver")
+                expect(ns.Customers.TrySpawn({ name = entry.name, personality = "trader",
+                    returning = entry.visits, order = order, record = record,
+                    orderBudget = order.budget }), "the regular did not arrive")
+                expect(ns.Customers.StartNegotiation(1), "the regular could not be served")
+                expect(ns.Negotiation.Accept(), "the order sale failed")
+            end
+
+            expect(entry.patron, "two deliveries did not earn patron status")
+            local _, offer = ns.Regulars.Loyalty(entry.visits)
+            expect(offer >= 1, "a patron lost the loyalty premium")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a lapsed order costs a little goodwill and nothing catastrophic", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.credits = 5000
+            scratch.reputation = 200
+            ns.Regulars.Remember({ name = "Forgetful", personality = "suspicious", maxPay = 100,
+                race = "Orc" }, 100)
+            local entry = ns.Regulars.List()[1]
+            entry.visits = 4
+            local order = ns.Regulars.PlaceOrder(entry)
+            expect(order, "no order was placed")
+
+            scratch.stats.shopDays = order.dueDay
+            local lapsed = ns.Regulars.EndShopDay()
+            expectEqual(lapsed, 1, "the deadline did not lapse the order")
+            expectEqual(#ns.Regulars.Orders(), 0, "the lapsed order survived")
+            expect(scratch.reputation < 200, "letting an order lapse cost nothing")
+            expect(scratch.reputation >= 190, "letting an order lapse was too harsh")
+            expectEqual(#ns.Regulars.List(), 1, "the regular was forgotten entirely")
+            expect(ns.Regulars.List()[1].visits < 4, "goodwill did not cool")
+            expect(ns.Regulars.List()[1].visits >= 1, "goodwill was wiped out")
+            -- A lapse keeps them quiet for a day or two, it does not exile them.
+            expectEqual(ns.Regulars.PlaceOrder(entry, "gem"), nil,
+                "a soured regular asked again immediately")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("orders survive saves, are capped and the journal omits them", function()
+        local repaired = ns.DB.Normalize({
+            shop = {
+                orders = {
+                    "junk",
+                    { name = "", category = "gem" },
+                    { name = "Ghost", category = "no_such_shelf", personality = "trader" },
+                    { name = "Bad Face", category = "gem", personality = "no_such_archetype" },
+                },
+            },
+        })
+        expectEqual(#repaired.shop.orders, 0, "invalid orders survived normalization")
+
+        local many = {}
+        for index = 1, 6 do
+            many[index] = { name = "Buyer " .. index, personality = "trader", category = "gem",
+                budget = 100, placedDay = 0, dueDay = 3 }
+        end
+        local capped = ns.DB.Normalize({ shop = { orders = many } })
+        expectEqual(#capped.shop.orders, ns.Data.Regulars.maxOrders,
+            "the order list grew past its cap")
+
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            ns.Regulars.Remember({ name = "Saver", personality = "trader", maxPay = 200,
+                race = "Orc" }, 200)
+            local entry = ns.Regulars.List()[1]
+            entry.visits = 3
+            expect(ns.Regulars.PlaceOrder(entry, "gem"), "no order to save")
+
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            local list = ns.DB.Get().shop.orders
+            expectEqual(#list, 1, "the order did not survive a save round trip")
+            expectEqual(list[1].name, "Saver", "the regular's name did not survive")
+            expectEqual(list[1].category, "gem", "the wanted shelf did not survive")
+
+            local snapshot = ns.DB.Snapshot()
+            expectEqual(#snapshot.shop.orders, 0, "the journal snapshot carries order names")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("patron status and order history survive a reload", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.credits = 500
+            ns.Regulars.Remember({ name = "Durable Patron", personality = "merchant",
+                maxPay = 500, race = "Human" }, 500)
+            local entry = ns.Regulars.List()[1]
+            entry.visits = 4
+            entry.patron = true
+            entry.fulfilled = 3
+            local order = ns.Regulars.PlaceOrder(entry, "gem")
+            expect(order and order.patron, "a patron's order was not marked as a patron order")
+            -- Set after placing: a soured regular is not allowed to ask again.
+            entry.souredDay = 1
+
+            -- The normalize rebuild used to keep only identity and visits, which
+            -- turned every patron back into a stranger on the next login.
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            local saved = ns.Regulars.List()[1]
+            expect(saved.patron, "patron status was lost across a save round trip")
+            expectEqual(tonumber(saved.fulfilled), 3, "deliveries were lost across a save")
+            expectEqual(tonumber(saved.souredDay), 1, "the sulk day was lost across a save")
+            expectEqual(#ns.Regulars.Orders(), 1, "the patron order did not survive a save")
+            expect(ns.Regulars.Orders()[1].patron, "the saved order lost its patron flag")
+
+            -- A save that predates the field must not gain a phantom patron.
+            local repaired = ns.DB.Normalize({ shop = { regulars = {
+                { name = "Old Timer", personality = "trader", visits = 3 } } } })
+            expectEqual(repaired.shop.regulars[1].patron, nil,
+                "normalization invented patron status for an old save")
+            expectEqual(tonumber(repaired.shop.regulars[1].fulfilled), 0,
+                "normalization invented deliveries for an old save")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a patron's order is bigger, longer and pays more", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 3
+            scratch.credits = 2000
+            local data = ns.Data.Regulars
+            ns.Regulars.Remember({ name = "Big Purse", personality = "merchant",
+                maxPay = 500, race = "Human" }, 500)
+            local entry = ns.Regulars.List()[1]
+            entry.visits = 4
+            entry.patron = true
+            local day = tonumber(scratch.stats.shopDays) or 0
+            local order = ns.Regulars.PlaceOrder(entry, "gem")
+            expect(order, "a patron placed no order")
+
+            local tier = ns.Data.Tier(scratch.tier)
+            expectEqual(order.budget, math.floor(tier.budget * data.patronBudget),
+                "a patron's order does not carry the patron budget")
+            expectEqual(order.dueDay - order.placedDay, data.orderDays + data.patronDays,
+                "a patron's order did not get the extra day")
+
+            local record = ns.Inventory.Add({ id = 9410, name = "Patron Scepter", quality = 4,
+                ilvl = 60, classID = 4, subclassID = 0, category = "gem", value = 500 })
+            local market = ns.Market.Value(record)
+            local normal = ns.Customers.TrySpawn({ name = entry.name, personality = "merchant",
+                returning = 4, order = order, record = record, orderBudget = order.budget })
+            local patron = ns.Customers.TrySpawn({ name = entry.name, personality = "merchant",
+                returning = 4, patron = true, order = order, record = record,
+                orderBudget = order.budget })
+            expect(normal and patron, "the order customers did not arrive")
+            expect(patron.maxPay > normal.maxPay,
+                "patron status does not lift what they will pay for an order")
+            expect(patron.maxPay >= math.floor(market * (data.patronPay - 0.01)),
+                "the patron premium is not reaching the ceiling")
+            expect(patron.patron == true, "the customer record lost the patron flag")
+
+            -- Delivering to a patron: reputation and goodwill are both larger.
+            scratch.reputation = 100
+            local good = ns.Regulars.Fulfil({ name = entry.name, personality = "merchant",
+                order = true }, 1000)
+            expect(good, "the patron delivery was not recognised")
+            expectEqual(math.floor(scratch.reputation + 0.5), 100 + data.patronRep,
+                "delivering to a patron paid the wrong reputation")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("the order card fits its own card at any font size", function()
+        local W = ns.Widgets
+        local function measureOf(lineHeight)
+            return function(text)
+                local lines = 1
+                for _ in tostring(text):gmatch("\n") do lines = lines + 1 end
+                return lines * lineHeight
+            end
+        end
+
+        local both = { "Buyers want Gems.", "Order Wren: Gems · 2 days · 1,684 gc" }
+        local keptDefault = W.FitLines(both, 46, measureOf(15))
+        expectEqual(#keptDefault, 2, "a normal font dropped a line it had room for")
+        expectEqual(keptDefault[2], both[2], "the order line was not the one kept")
+
+        local keptLarge = W.FitLines(both, 46, measureOf(26))
+        expectEqual(#keptLarge, 1, "a large font kept a line that does not fit")
+        expectEqual(keptLarge[1], both[2], "the large font dropped the order line")
+
+        local keptTiny = W.FitLines({ both[2] }, 8, measureOf(26))
+        expectEqual(#keptTiny, 1, "the card emptied itself instead of clamping")
+
+        local shortened = W.Shorten("Wren the Unreasonably Long", 16)
+        expect(shortened:find("\226\128\166", 1, true), "a long name was not elided")
+        expectEqual(W.Shorten("Wren", 16), "Wren", "a short name was changed")
+
+        local line, days = ns.Regulars.SummaryLine({ label = "Gems", budget = 1684,
+            placedDay = 0, dueDay = 2, name = "Wren", personality = "trader", category = "gem" })
+        expect(line and line:find("Gems", 1, true), "the summary line lost the shelf")
+        expect(line and line:find("2 days", 1, true), "the summary line lost the deadline")
+        expectEqual(days, 2, "the summary line reported the wrong days left")
+        expectEqual(ns.Regulars.SummaryLine(nil), nil, "a missing order produced a summary")
+    end)
+
+    -----------------------------------------------------------------------
+    test("the counter streak arms a clean deal, pays it once and resets", function()
+        ns.Streak.Reset()
+        local limit = ns.Streak.Threshold()
+        for index = 1, limit - 1 do
+            ns.Streak.Hit()
+            expectEqual(ns.Streak.Count(), index, "the streak did not count a landed counter")
+            expectEqual(ns.Streak.Armed(), false, "the perk armed before the threshold")
+        end
+        ns.Streak.Hit()
+        expect(ns.Streak.Armed(), "the threshold did not arm the clean deal")
+        expectEqual(ns.Streak.Count(), limit, "the meter ran past its ceiling")
+        expect(ns.Streak.Bonus() > 0, "an armed clean deal is worth nothing")
+        expect(ns.Streak.Bonus() <= (ns.Data.Streak.maxBonus or 0.10),
+            "the clean-deal bonus is not clamped")
+
+        local bonus = ns.Streak.Consume()
+        expect(bonus > 0, "spending the clean deal paid nothing")
+        expectEqual(ns.Streak.Armed(), false, "the clean deal survived being spent")
+        expectEqual(ns.Streak.Count(), 0, "spending the clean deal did not reset the meter")
+        expectEqual(ns.Streak.Consume(), 0, "the clean deal could be spent twice")
+
+        -- Losing the hand resets the meter but not a reward already earned.
+        for _ = 1, limit do ns.Streak.Hit() end
+        expect(ns.Streak.Armed(), "no clean deal to protect")
+        ns.Streak.Miss()
+        expectEqual(ns.Streak.Count(), 0, "a botched counter kept the streak")
+        expect(ns.Streak.Armed(), "losing the streak also confiscated the earned perk")
+        ns.Streak.Reset()
+    end)
+
+    -----------------------------------------------------------------------
+    test("a clean deal pays over the agreed price, from the sale only", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 3
+            scratch.credits = 1000
+            scratch.shop.request = nil
+            ns.Streak.Reset()
+            local record = ns.Inventory.Add({ id = 9500, name = "Streak Relic", quality = 3, ilvl = 50,
+                classID = 4, subclassID = 0, category = "gem", value = 400 })
+            expect(record, "no stock for the streak sale")
+            expect(ns.Customers.TrySpawn({ personality = "merchant" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+
+            for _ = 1, ns.Streak.Threshold() do ns.Streak.Hit() end
+            expect(ns.Streak.Armed(), "no clean deal armed")
+            local customer = ns.Negotiation.Active()
+            local amount = math.max(1, math.floor((customer.maxPay or 1) * 0.5))
+            local expected = math.floor(amount * (1 + ns.Streak.Bonus()))
+            local before = scratch.credits
+
+            local previous = ns.Util.chance
+            ns.Util.chance = function() return true end
+            local ok, payload = ns.Negotiation.Counter(amount)
+            ns.Util.chance = previous
+
+            expect(ok and payload and payload.result == "accepted", "the counter did not land")
+            expect(payload.cleanDeal, "the landed counter did not spend the clean deal")
+            expect(payload.price >= expected, "the clean deal did not lift the price")
+            expectEqual(scratch.credits - before, payload.price,
+                "the clean deal paid something other than the sale")
+            expectEqual(ns.Streak.Count(), 1, "the sale that spent the perk did not restart the streak")
+            expectEqual(ns.Streak.Armed(), false, "the perk re-armed itself")
+
+            -- A plain counter win with no perk still counts toward the meter.
+            ns.Inventory.Add({ id = 9502, name = "Streak Relic II", quality = 3, ilvl = 51,
+                classID = 4, subclassID = 0, category = "gem", value = 380 })
+            expect(ns.Customers.TrySpawn({ personality = "merchant" }), "no second customer")
+            expect(ns.Customers.StartNegotiation(1), "the second negotiation did not start")
+            local second = ns.Negotiation.Active()
+            ns.Util.chance = function() return true end
+            local ok2, payload2 = ns.Negotiation.Counter(math.max(1, math.floor((second.maxPay or 1) * 0.5)))
+            ns.Util.chance = previous
+            expect(ok2 and payload2 and payload2.result == "accepted", "the second counter failed")
+            expect(not payload2.cleanDeal, "a card with no armed perk paid one")
+            expectEqual(ns.Streak.Count(), 2, "an ordinary win did not count toward the streak")
+            ns.Streak.Reset()
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a botched counter resets the streak in the live flow", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            ns.Streak.Reset()
+            ns.Inventory.Add({ id = 9501, name = "Bungled Bangle", quality = 2, ilvl = 30,
+                classID = 4, subclassID = 0, category = "gem", value = 200 })
+            expect(ns.Customers.TrySpawn({ personality = "suspicious" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            for _ = 1, 3 do ns.Streak.Hit() end
+            expectEqual(ns.Streak.Count(), 3, "the streak did not build")
+
+            local customer = ns.Negotiation.Active()
+            local previous = ns.Util.chance
+            ns.Util.chance = function() return false end
+            -- Ask exactly their ceiling: a failed roll can then only decline or
+            -- walk away, never resolve into a sale on their own raised offer.
+            local ok, payload = ns.Negotiation.Counter(customer.maxPay)
+            ns.Util.chance = previous
+
+            expect(ok, "a failed counter should still resolve")
+            expect(payload.result == "declined" or payload.result == "left",
+                "a failed counter reported a sale")
+            expectEqual(ns.Streak.Count(), 0, "a botched counter kept the streak alive")
+            ns.Streak.Reset()
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("the streak is session-only and never reaches a save", function()
+        withScratch(nil, function(scratch)
+            ns.Streak.Reset()
+            for _ = 1, 3 do ns.Streak.Hit() end
+            local encoded = ns.DB.Export()
+            expect(not encoded:find("streak", 1, true), "the save carries streak state")
+            local repaired = ns.DB.Normalize({ shop = {} })
+            expectEqual(repaired.shop.streak, nil, "normalization invented streak state")
+            expectEqual(repaired.shop.celebratedTier, 0, "a fresh save has no ceremony flag")
+            ns.Streak.Reset()
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a reputation tier celebrates once, survives a save and never replays", function()
+        withScratch(nil, function(scratch)
+            local celebrate = ns.UI and ns.UI.Celebrate
+            local calls = 0
+            if ns.UI then
+                ns.UI.Celebrate = function() calls = calls + 1 return true end
+            end
+
+            ns.Ceremony.Forget()
+            scratch.reputation = 200
+            expectEqual(ns.Ceremony.Reached(), 1, "the reached tier is wrong below the second milestone")
+            -- Crossing the second milestone (250) celebrates exactly once.
+            ns.Shop.AddReputation(60)
+            expectEqual(ns.Ceremony.Reached(), 2, "the tier did not rise")
+            expectEqual(calls, 1, "crossing a tier did not celebrate exactly once")
+            expectEqual(ns.Ceremony.Celebrated(), 2, "the ceremony flag was not saved")
+
+            ns.Shop.AddReputation(30)
+            expectEqual(calls, 1, "the same tier celebrated twice")
+
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            expectEqual(ns.Ceremony.Celebrated(), 2, "the ceremony flag was lost across a save")
+            ns.Ceremony.Sync()
+            expectEqual(calls, 1, "a reload replayed the tier celebration")
+
+            if ns.UI then ns.UI.Celebrate = celebrate end
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a deed completion celebrates once and is not replayed", function()
+        withScratch(nil, function(scratch)
+            local celebrate = ns.UI and ns.UI.Celebrate
+            local calls = 0
+            if ns.UI then
+                ns.UI.Celebrate = function() calls = calls + 1 return true end
+            end
+
+            scratch.stats.sales = 0
+            ns.Achievements.Check()
+            local before = calls
+            -- The first sale milestone is a stat achievement and must fire the
+            -- deed celebration, not just the old chat print.
+            scratch.stats.sales = 5
+            local unlocked = ns.Achievements.Check()
+            expect(#unlocked > 0, "no achievement unlocked at five sales")
+            expectEqual(calls, before + #unlocked, "deeds did not celebrate")
+
+            ns.Achievements.Check()
+            expectEqual(calls, before + #unlocked, "an already-unlocked deed celebrated again")
+            if ns.UI then ns.UI.Celebrate = celebrate end
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("the wager states honest odds and is worth less than the safe offer", function()
+        local personality = ns.Data.PersonalityByKey.desperate
+        expect(personality and personality.gamble, "the desperate buyer cannot gamble")
+        expect(personality.lines and personality.lines.wager, "the desperate buyer has no wager line")
+
+        local best = 0
+        local seen = 0
+        for ceiling = 120, 900, 60 do
+            for offer = 100, ceiling - 1, 40 do
+                local terms = ns.Gamble.Terms({
+                    personality = "desperate", offer = offer, maxPay = ceiling,
+                })
+                expect(terms, string.format("no wager at offer %d / ceiling %d", offer, ceiling))
+                seen = seen + 1
+                expect(terms.percent >= 12 and terms.percent <= 55,
+                    "the stated odds left their clamp: " .. tostring(terms.percent))
+                expect(terms.prize <= ceiling, "the prize exceeds their own ceiling")
+                expect(terms.prize <= offer * 2, "the prize is more than twice the safe offer")
+                expect(terms.prize > offer, "the win pays nothing extra")
+                expect(terms.loss < offer, "the loss does not cost anything")
+                local value = ns.Gamble.Value(terms)
+                expect(value <= offer + 0.001,
+                    string.format("the wager is not worse than accepting: %.1f vs %d", value, offer))
+                if value / offer > best then best = value / offer end
+            end
+        end
+        expect(seen > 50, "the sweep did not exercise the odds")
+        -- Tempting, not free: around 94% of the safe offer when unclamped.
+        expect(best > 0.90, "the wager is too punishing to ever take: " .. tostring(best))
+        expect(best <= 1.0, "the wager can beat accepting outright")
+    end)
+
+    -----------------------------------------------------------------------
+    test("the wager is offered once, only by a gambler with a real gap", function()
+        expect(ns.Gamble.Terms({ personality = "desperate", offer = 100, maxPay = 300 }),
+            "a desperate buyer with a gap has no wager")
+        expectEqual(ns.Gamble.Terms({ personality = "trader", offer = 100, maxPay = 300 }), nil,
+            "a non-gambling archetype offered a wager")
+        expectEqual(ns.Gamble.Terms({ personality = "desperate", offer = 100, maxPay = 100 }), nil,
+            "a wager was offered with nothing to gamble over")
+        expectEqual(ns.Gamble.Terms({ personality = "desperate", offer = 0, maxPay = 300 }), nil,
+            "a wager was offered against a zero offer")
+        expectEqual(ns.Gamble.Terms({ personality = "desperate", offer = 100, maxPay = 300,
+            gambled = true }), nil, "the wager could be taken twice")
+        expectEqual(ns.Gamble.Terms(nil), nil, "terms were built for no customer")
+    end)
+
+    -----------------------------------------------------------------------
+    test("winning the wager sells one unit at the stated ceiling", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 3
+            scratch.credits = 1000
+            -- Today's request deliberately matches the item: a flip settles at
+            -- the terms it stated, so the request bonus must not inflate it.
+            scratch.shop.request = {
+                day = ns.Util.today(), category = "gem", bonus = 0.25, fulfilled = false,
+            }
+            local record = ns.Inventory.Add({ id = 9700, name = "Wager Relic", quality = 3,
+                ilvl = 50, classID = 4, subclassID = 0, category = "gem", value = 400 })
+            expect(record, "no stock for the wager")
+            -- A large shelf (200 stacks, past any tier's capacity): the wager must
+            -- still sell exactly the unit on the counter and nothing else.
+            for index = 1, 200 do
+                local uid = 900000 + index
+                scratch.inventory[uid] = {
+                    uid = uid, id = 9800 + index, name = "Filler " .. index,
+                    quality = 1, ilvl = 10, classID = 4, subclassID = 0,
+                    category = "gem", count = 1, value = 20,
+                }
+            end
+            local stacksBefore = 0
+            for _ in pairs(scratch.inventory) do stacksBefore = stacksBefore + 1 end
+
+            expect(ns.Customers.TrySpawn({ personality = "desperate" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            customer.offer = 100
+            customer.maxPay = 400
+            local terms = ns.Gamble.Terms(customer)
+            expect(terms, "no wager on the table")
+
+            local before = scratch.credits
+            local previous = ns.Util.chance
+            ns.Util.chance = function() return true end
+            local ok, payload = ns.Negotiation.Wager()
+            ns.Util.chance = previous
+
+            expect(ok and payload, "the wager did not resolve")
+            expect(payload.won, "a winning roll lost")
+            expectEqual(payload.price, terms.prize, "the win did not pay the stated prize")
+            expectEqual(scratch.credits - before, payload.price,
+                "the wager paid something other than one sale")
+            expect(scratch.shop.request.fulfilled, "the winning wager did not satisfy the request")
+            expectEqual(scratch.inventory[customer.itemUid], nil, "the sold unit stayed in stock")
+            local stacksAfter = 0
+            for _ in pairs(scratch.inventory) do stacksAfter = stacksAfter + 1 end
+            expectEqual(stacksBefore - stacksAfter, 1, "the wager removed more than one stack")
+            expectEqual(ns.Negotiation.Active(), nil, "the customer stayed at the counter")
+            expectEqual(ns.Negotiation.Wager(), false, "a second wager was allowed")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("losing the wager pays the discount and stings standing, never credits", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.credits = 500
+            scratch.reputation = 100
+            scratch.shop.request = nil
+            ns.Inventory.Add({ id = 9701, name = "Wager Relic II", quality = 3, ilvl = 50,
+                classID = 4, subclassID = 0, category = "gem", value = 400 })
+            expect(ns.Customers.TrySpawn({ personality = "desperate" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            customer.offer = 100
+            customer.maxPay = 400
+            local terms = ns.Gamble.Terms(customer)
+            expect(terms, "no wager on the table")
+
+            local repCalls = {}
+            local realAdd = ns.Shop.AddReputation
+            ns.Shop.AddReputation = function(amount)
+                repCalls[#repCalls + 1] = amount
+                return realAdd(amount)
+            end
+            local before = scratch.credits
+            local previous = ns.Util.chance
+            ns.Util.chance = function() return false end
+            local ok, payload = ns.Negotiation.Wager()
+            ns.Util.chance = previous
+            ns.Shop.AddReputation = realAdd
+
+            expect(ok and payload, "the losing wager did not resolve")
+            expect(not payload.won, "a losing roll won")
+            expectEqual(payload.price, terms.loss, "the loss did not pay the stated discount")
+            expect(payload.price < terms.offer, "the loss paid at least the safe offer")
+            expectEqual(scratch.credits - before, payload.price,
+                "the lost wager moved credits outside the sale")
+            expectEqual(scratch.inventory[customer.itemUid], nil, "the sold unit stayed in stock")
+            local sting = repCalls[#repCalls] or 0
+            expectEqual(sting, -terms.sting, "a lost wager did not cost the stated standing")
+            expect(scratch.reputation >= 0, "the sting pushed reputation below zero")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("a used wager survives a reload without a new save field", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.shop.request = nil
+            local record = ns.Inventory.Add({ id = 9702, name = "Wager Relic III", quality = 2,
+                ilvl = 30, classID = 4, subclassID = 0, category = "gem", value = 300 })
+            expect(record, "no stock for the reload test")
+            expect(ns.Customers.TrySpawn({ personality = "desperate" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            customer.offer = 100
+            customer.maxPay = 400
+            expect(ns.Gamble.Terms(customer), "no wager before the reload")
+            customer.gambled = true
+
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            local restored = ns.DB.Get().shop.current
+            expect(restored, "the saved customer was dropped")
+            expect(restored.gambled == true, "the used wager did not survive the save")
+            expectEqual(ns.Gamble.Terms(restored), nil, "a reload allowed the same wager again")
+
+            -- Nothing new is written to the shop table itself: the flag lives on
+            -- the customer the save already carries.
+            local clean = ns.DB.Normalize({ shop = {} })
+            expectEqual(clean.shop.wager, nil, "the wager invented a saved shop field")
+            expectEqual(clean.shop.current, nil, "normalization invented a customer")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    test("the wager never pays without a customer or a unit", function()
+        withScratch(nil, function(scratch)
+            scratch.credits = 500
+            expectEqual(ns.Negotiation.Wager(), false, "a wager resolved with nobody at the counter")
+            expectEqual(scratch.credits, 500, "a wager paid with nobody at the counter")
+
+            ns.Inventory.Add({ id = 9703, name = "Wager Relic IV", quality = 2, ilvl = 30,
+                classID = 4, subclassID = 0, category = "gem", value = 300 })
+            expect(ns.Customers.TrySpawn({ personality = "desperate" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            customer.offer = 100
+            customer.maxPay = 400
+            scratch.inventory[customer.itemUid] = nil
+            local ok = ns.Negotiation.Wager()
+            expectEqual(ok, false, "a wager paid for a unit that no longer exists")
+            expectEqual(scratch.credits, 500, "the failed wager still paid")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    -- The A-board (plan item #4)
+    -----------------------------------------------------------------------
+
+    test("the a-board offers stocked lines with a lift inside its data band", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.inventory = {}
+            -- The sign cannot advertise an empty shelf.
+            expectEqual(#ns.Board.Candidates(), 0, "an empty shop was offered a board")
+
+            ns.Inventory.Add({ id = 9110, name = "Board Bolt", quality = 2, ilvl = 20,
+                classID = 7, subclassID = 5, category = "cloth", value = 40 })
+            ns.Inventory.Add({ id = 9111, name = "Board Gem", quality = 2, ilvl = 20,
+                classID = 3, subclassID = 0, category = "gem", value = 90 })
+
+            local first = ns.Board.Candidates()
+            expectEqual(#first, 2, "two stocked lines did not fill the board")
+            local second = ns.Board.Candidates()
+            expectEqual(second[1].key, first[1].key, "the board changed between reads on one day")
+            expectEqual(second[2].key, first[2].key, "the second line changed between reads")
+            expect(first[1].key ~= first[2].key, "the board offered the same line twice")
+            for _, placard in ipairs(first) do
+                local def = ns.Data.BoardByCategory[placard.key]
+                expect(def, "the board offered a category with no placard")
+                expect(placard.key == "cloth" or placard.key == "gem",
+                    "the board offered a line that is not on the shelf: " .. tostring(placard.key))
+                expect(placard.bonus >= def.low and placard.bonus <= def.high,
+                    "the lift left its data band: " .. tostring(placard.bonus))
+                expectEqual(placard.percent, math.floor(placard.bonus * 100 + 0.5),
+                    "the stated percent is not the lift that is paid")
+            end
+        end)
+    end)
+
+    test("the a-board is chalked once a day and survives a reload", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.inventory = {}
+            ns.Inventory.Add({ id = 9112, name = "Board Bolt II", quality = 2, ilvl = 20,
+                classID = 7, subclassID = 5, category = "cloth", value = 40 })
+            ns.Inventory.Add({ id = 9113, name = "Board Gem II", quality = 2, ilvl = 20,
+                classID = 3, subclassID = 0, category = "gem", value = 90 })
+
+            local candidates = ns.Board.Candidates()
+            expectEqual(#candidates, 2, "the board did not fill up")
+            local pick = candidates[1]
+            local ok, placard = ns.Board.Chalk(pick.key)
+            expect(ok and placard, "the first chalk of the day failed")
+            expectEqual(ns.Board.Active().key, pick.key, "the chalked line is not active")
+
+            local again, why = ns.Board.Chalk(candidates[2].key)
+            expectEqual(again, false, "a second chalk on the same day was allowed")
+            expect(type(why) == "string", "the refusal has no reason attached")
+            expectEqual(ns.Board.Chalk("nonsense"), false, "a line that was not offered was chalked")
+
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            local restored = ns.DB.Get().shop.board
+            expect(restored, "the chalked board did not survive the save")
+            expectEqual(restored.key, pick.key, "the chalked line changed across the save")
+            expectEqual(restored.day, ns.Util.today(), "the saved board lost its day")
+            expectEqual(restored.bonus, nil, "the board saved a number it should derive")
+            expect(ns.Board.Active(), "the reloaded board is not active")
+
+            -- A board from an earlier day stops counting without writing anything.
+            ns.DB.Get().shop.board = { day = "1999-01-01", key = pick.key }
+            expectEqual(ns.Board.Active(), nil, "a stale board stayed active")
+            expectEqual(ns.Board.Bonus({ category = pick.key }), 0, "a stale board paid a lift")
+            expectEqual(ns.Board.Traffic(), 1, "a stale board still shortened the wait")
+
+            -- Edited saves: junk is dropped, never trusted, and a valid line is kept.
+            local junk = ns.DB.Normalize({ shop = { board = { day = "2026-01-01", key = "nonsense" } } })
+            expectEqual(junk.shop.board, nil, "a junk board survived normalization")
+            local good = ns.DB.Normalize({ shop = { board = { day = "2026-01-01", key = pick.key } } })
+            expectEqual(good.shop.board and good.shop.board.key, pick.key, "a valid board was dropped")
+            local old = ns.DB.Normalize({ shop = {} })
+            expectEqual(old.shop.board, nil, "an old save invented a board")
+        end)
+    end)
+
+    test("a featured sale pays the chalked lift and removes one unit", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.credits = 500
+            scratch.inventory = {}
+            -- A request for a different line, so the lift measured here is the board's.
+            scratch.shop.request = {
+                day = ns.Util.today(), category = "gem", bonus = 0.2, fulfilled = false,
+            }
+            local record = ns.Inventory.Add({ id = 9114, name = "Board Bolt III", quality = 2,
+                ilvl = 20, classID = 7, subclassID = 5, category = "cloth", value = 40 })
+            expect(record, "no stock for the board sale")
+            local candidates = ns.Board.Candidates()
+            expectEqual(#candidates, 1, "one stocked line did not make a one-line board")
+            expectEqual(candidates[1].key, "cloth", "the board did not offer the stocked line")
+            expect(ns.Board.Chalk(candidates[1].key), "the shop could not chalk its line")
+
+            expect(ns.Customers.TrySpawn({ personality = "trader" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            expectEqual(customer.itemUid, record.uid, "the customer did not take the stocked unit")
+            customer.offer = 100
+            local sales = scratch.stats.sales or 0
+            local before = scratch.credits
+
+            local ok, payload = ns.Negotiation.Accept()
+            expect(ok and payload, "the featured sale did not complete")
+            local expected = math.max(1, ns.Util.floor(100 * (1 + candidates[1].bonus)))
+            expectEqual(payload.price, expected, "the sale did not pay the chalked lift")
+            expect(payload.price > 100, "the board paid nothing at all")
+            expectEqual(before + payload.price, scratch.credits, "the wallet moved outside the sale")
+            expectEqual(scratch.stats.sales, sales + 1, "the featured sale was not counted")
+            expectEqual(scratch.inventory[record.uid], nil, "the featured unit stayed in stock")
+            -- Achievements can add their own line right after the sale, so look
+            -- at the last few sale rows rather than assuming the first one.
+            local said = false
+            for _, entry in ipairs(ns.History.List("sale", 3)) do
+                if entry.detail and entry.detail:find("A-board", 1, true) then said = true end
+            end
+            expect(said, "the ledger does not say the board paid")
+        end)
+    end)
+
+    test("the a-board never inflates a flat wager", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 3
+            scratch.credits = 1000
+            scratch.inventory = {}
+            scratch.shop.request = {
+                day = ns.Util.today(), category = "gem", bonus = 0.2, fulfilled = false,
+            }
+            ns.Inventory.Add({ id = 9115, name = "Board Relic", quality = 3, ilvl = 40,
+                classID = 4, subclassID = 0, category = "cloth", value = 300 })
+            local candidates = ns.Board.Candidates()
+            expect(candidates[1] and ns.Board.Chalk(candidates[1].key), "the board was not chalked")
+
+            expect(ns.Customers.TrySpawn({ personality = "desperate" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            customer.offer = 100
+            customer.maxPay = 400
+            local terms = ns.Gamble.Terms(customer)
+            expect(terms, "no wager on the table")
+
+            local previous = ns.Util.chance
+            ns.Util.chance = function() return true end
+            local ok, payload = ns.Negotiation.Wager()
+            ns.Util.chance = previous
+
+            expect(ok and payload and payload.won, "the winning wager did not resolve")
+            expectEqual(payload.price, terms.prize, "the board inflated the wager's quoted prize")
+        end)
+    end)
+
+    test("the a-board brings buyers in without changing what they bring", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.inventory = {}
+            ns.Inventory.Add({ id = 9116, name = "Steer Cloth", quality = 2, ilvl = 20,
+                classID = 7, subclassID = 5, category = "cloth", value = 40 })
+            ns.Inventory.Add({ id = 9117, name = "Steer Gem", quality = 2, ilvl = 20,
+                classID = 3, subclassID = 0, category = "gem", value = 90 })
+
+            local function sample()
+                local counts = { cloth = 0, gem = 0 }
+                for _ = 1, 400 do
+                    scratch.shop.waiting = {}
+                    scratch.shop.current = nil
+                    if ns.Customers.TrySpawn({ personality = "trader" }) then
+                        local customer = scratch.shop.waiting[1]
+                        local record = customer and scratch.inventory[customer.itemUid]
+                        if record then
+                            counts[record.category] = (counts[record.category] or 0) + 1
+                        end
+                    end
+                end
+                return counts
+            end
+
+            local normal = ns.Shop.ArrivalInterval()
+            expectEqual(ns.Board.Traffic(), 1, "an unchalked board changed the wait for a customer")
+            local plain = sample()
+            expect(plain.gem > 20, "the trader never looked at gems at all")
+
+            local gem = nil
+            for _, placard in ipairs(ns.Board.Candidates()) do
+                if placard.key == "gem" then gem = placard end
+            end
+            expect(gem, "the board did not offer gems")
+            expect(ns.Board.Chalk("gem"), "the gem line was not chalked")
+
+            -- Advertising is footfall: the wait shrinks by exactly the data value.
+            expectEqual(ns.Board.Traffic(), ns.Data.BoardTraffic,
+                "the chalked board does not state the traffic it applies")
+            local advertised = ns.Shop.ArrivalInterval()
+            expect(advertised < normal, "the chalked board did not shorten the wait for a customer")
+            expect(math.abs(advertised - normal * ns.Data.BoardTraffic) < 0.001,
+                "the wait was not scaled by the data value")
+
+            -- And the pick is untouched: the same trader brings the same mix.
+            local featured = sample()
+            expect(math.abs(featured.gem - plain.gem) < 30,
+                string.format("the board changed which item customers bring (gem %d before, %d after)",
+                    plain.gem, featured.gem))
+            scratch.shop.waiting = {}
+            scratch.shop.current = nil
+        end)
+    end)
+
+    test("an unchalked day pays the plain offer and steers nothing", function()
+        withScratch(nil, function(scratch)
+            scratch.tier = 2
+            scratch.credits = 500
+            scratch.inventory = {}
+            scratch.shop.request = {
+                day = ns.Util.today(), category = "gem", bonus = 0.2, fulfilled = false,
+            }
+            local record = ns.Inventory.Add({ id = 9118, name = "Plain Bolt", quality = 2,
+                ilvl = 20, classID = 7, subclassID = 5, category = "cloth", value = 40 })
+            expect(record, "no stock")
+            expectEqual(ns.Board.Active(), nil, "a board appeared without being chalked")
+            expectEqual(ns.Board.Bonus(record), 0, "an unchalked board paid a lift")
+            expectEqual(ns.Board.Traffic(), 1, "an unchalked board shortened the wait")
+            expect(#ns.Board.Candidates() > 0, "a stocked shop had no board to offer")
+
+            expect(ns.Customers.TrySpawn({ personality = "trader" }), "no customer")
+            expect(ns.Customers.StartNegotiation(1), "the negotiation did not start")
+            local customer = ns.Negotiation.Active()
+            customer.offer = 100
+            local ok, payload = ns.Negotiation.Accept()
+            expect(ok and payload, "the plain sale did not complete")
+            expectEqual(payload.price, 100, "an unchalked day did not pay the plain offer")
+            expectEqual(scratch.inventory[record.uid], nil, "the plain unit stayed in stock")
+        end)
+    end)
+
+    -----------------------------------------------------------------------
+    -- The Curator's Request (plan item #5)
+    -----------------------------------------------------------------------
+
+    local function stockFor(theme, quality)
+        for index, slot in ipairs(theme.slots or {}) do
+            ns.Inventory.Add({
+                id = 7200 + index,
+                name = "Curator Piece " .. tostring(index) .. " " .. tostring(slot.category),
+                quality = quality or 2,
+                ilvl = 24,
+                classID = 15, subclassID = 0,
+                category = slot.category,
+                value = 140 + index * 10,
+            })
+        end
+    end
+
+    test("the curator asks for a coherent trio that rotates every week", function()
+        local data = ns.Data.Curator
+        expect(type(data) == "table" and #data.themes >= 4, "expected at least four curator themes")
+        local seen, themes = {}, {}
+        for _, theme in ipairs(data.themes) do
+            expect(type(theme.key) == "string" and not themes[theme.key],
+                "a curator theme has no unique key")
+            themes[theme.key] = true
+            expect(type(theme.name) == "string" and type(theme.blurb) == "string",
+                "a curator theme is missing its copy")
+            expectEqual(#(theme.slots or {}), 3, "a curator theme must ask for three pieces")
+            for _, slot in ipairs(theme.slots) do
+                expect(ns.Data.CategoryIcons[slot.category],
+                    "a curator slot asks for an unknown category: " .. tostring(slot.category))
+                expect(not seen[slot.category], "a category is asked for by two themes")
+                expect(type(slot.label) == "string" and type(slot.note) == "string",
+                    "a curator slot is missing its label")
+                seen[slot.category] = true
+            end
+        end
+        local count = 0
+        for _, _ in pairs(seen) do count = count + 1 end
+        expectEqual(count, 12, "the themes do not cover every stock category")
+        expect((data.minQuality or 0) >= 2, "the request must ask for quality 2 or better")
+        expect((data.cap or 0) >= 1 and (data.perCompletion or 0) > 0,
+            "the commission perk must be positive and capped")
+
+        -- The rotation is a cycle: every theme is seen before any repeats, and
+        -- the same week always asks for the same trio.
+        local week = ns.Curator.Week()
+        local current = ns.Curator.Theme(week)
+        expect(current, "no theme for this week")
+        local visited, distinct = {}, 0
+        for offset = 0, #data.themes - 1 do
+            local theme = ns.Curator.Theme(week + offset)
+            expect(theme, "the rotation ran out of themes")
+            if not visited[theme.key] then distinct = distinct + 1 end
+            visited[theme.key] = true
+        end
+        expectEqual(distinct, #data.themes, "the rotation repeated itself before seeing every theme")
+        expectEqual(ns.Curator.Theme(week + #data.themes).key, current.key,
+            "the rotation did not come back around")
+        expectEqual(ns.Curator.Theme(week).key, current.key, "the same week asked for two different themes")
+        local left = ns.Curator.DaysLeft()
+        expect(left >= 0 and left < (data.weekDays or 7), "days left is outside the week")
+    end)
+
+    test("a curator piece leaves stock and pays standing, never credits", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            local slot = theme.slots[1]
+            local key = slot.category
+            local beforeStock = ns.Inventory.Count()
+            local beforeCredits = scratch.credits
+            local beforeRep = scratch.reputation or 0
+            expect(not ns.Curator.Donated(key), "the request started already filled")
+
+            local ok, record = ns.Curator.Donate(key)
+            expect(ok, "donating a wanted piece failed: " .. tostring(record))
+            expectEqual(ns.Inventory.Count(), beforeStock - 1, "the donation did not consume stock")
+            expectEqual(scratch.credits, beforeCredits, "the donation created credits")
+            expect((scratch.reputation or 0) > beforeRep, "the donation paid no standing")
+            expect(ns.Curator.Donated(key), "the slot did not record the piece")
+            expectEqual(ns.Curator.Count(), 1, "the request count did not advance")
+            expectEqual(ns.Curator.Donate(key), false, "the same slot was filled twice")
+
+            -- A piece from another theme is not what this week asks for.
+            local foreign
+            for _, other in ipairs(ns.Data.Curator.themes) do
+                if other.key ~= theme.key then foreign = other.slots[1].category end
+            end
+            ns.Inventory.Add({
+                id = 7299, name = "A Piece Nobody Asked For", quality = 2, ilvl = 24,
+                classID = 15, subclassID = 0, category = foreign, value = 200,
+            })
+            local refused, why = ns.Curator.Donate(foreign)
+            expectEqual(refused, false, "the curator accepted a piece it did not ask for")
+            expect(type(why) == "string" and why:find("not asking for that", 1, true),
+                "the refusal does not say why: " .. tostring(why))
+
+            -- A counterfeit is never museum material, exactly as the collection
+            -- itself refuses one.
+            scratch.inventory = {}
+            ns.Inventory.Add({
+                id = 7298, name = "A Very Convincing Copy", quality = 2, ilvl = 24,
+                classID = 15, subclassID = 0, category = theme.slots[2].category,
+                value = 300,
+            }, { counterfeit = true })
+            expectEqual(ns.Curator.Donate(theme.slots[2].category), false,
+                "a counterfeit filled a curator slot")
+        end)
+    end)
+
+    test("three curator pieces complete the request and pay the perk once", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            local beforeBonus = ns.Campaign.OfferBonus()
+            for _, slot in ipairs(theme.slots) do
+                local ok = ns.Curator.Donate(slot.category)
+                expect(ok, "donating " .. tostring(slot.category) .. " failed")
+            end
+            expect(ns.Curator.Completed(), "the request did not complete at three of three")
+            expectEqual(ns.Curator.Done(), 1, "the finished commission was not counted")
+            local plaque = ns.Curator.LastDone()
+            expect(plaque and plaque.theme == theme.key, "the display was not recorded")
+            expectEqual(#(plaque.pieces or {}), 3, "the display does not name three pieces")
+
+            local per = ns.Data.Curator.perCompletion
+            expect(math.abs(ns.Curator.Bonus() - per) < 1e-9, "the perk is not the data value")
+            expect(math.abs(ns.Campaign.OfferBonus() - (beforeBonus + per)) < 1e-9,
+                "the curator perk never reached customer offers")
+            expectEqual(ns.Curator.Donate(theme.slots[1].category), false,
+                "a completed request accepted another piece")
+
+            -- The perk stops at the cap: a save kept for a year cannot farm it.
+            ns.Curator.State().done = 99
+            local cap = ns.Data.Curator.cap
+            expect(math.abs(ns.Curator.Bonus() - cap * per) < 1e-9, "the perk was not capped")
+            expect(ns.Campaign.OfferBonus() <= 1, "the offer bonus left the economy")
+            ns.Curator.State().done = 1
+        end)
+    end)
+
+    test("a curator request expires with the week and keeps what it paid", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            expect(ns.Curator.Donate(theme.slots[1].category), "first piece failed")
+            expect(ns.Curator.Donate(theme.slots[2].category), "second piece failed")
+            expectEqual(ns.Curator.Count(), 2, "two pieces were not counted")
+            local bonus = ns.Curator.Bonus()
+
+            -- A save made last week: the first read starts a fresh request.
+            local record = ns.Curator.State()
+            record.week = record.week - 1
+            expectEqual(ns.Curator.Count(), 0, "last week's pieces still count")
+            expectEqual(ns.Curator.Donated(theme.slots[1].category), nil,
+                "last week's donation survived the turn of the week")
+            expectEqual(next(record.donated), nil, "the old slots were not cleared")
+            expect(math.abs(ns.Curator.Bonus() - bonus) < 1e-9,
+                "the turn of the week cost the earned perk")
+            expectEqual(ns.Curator.Done(), 0, "an unfinished request counted as a commission")
+
+            -- The new week asks for a fresh trio and accepts it.
+            local fresh = ns.Curator.Theme()
+            stockFor(fresh)
+            for _, slot in ipairs(fresh.slots) do
+                expect(ns.Curator.Donate(slot.category), "the fresh request refused " .. slot.category)
+            end
+            expect(ns.Curator.Completed(), "the fresh request did not complete")
+            expectEqual(ns.Curator.Done(), 1, "the fresh commission was not counted")
+        end)
+    end)
+
+    test("a curator request reloads from a save and junk state is cleaned", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.credits = 40000
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            ns.Campaign.Pay()
+            stockFor(theme)
+        end, function(scratch)
+            local key = theme.slots[1].category
+            expect(ns.Curator.Donate(key), "the donation failed")
+            local encoded = ns.DB.Export()
+            expect(ns.DB.Import(encoded, true), "the export did not import")
+            expectEqual(ns.Curator.Count(), 1, "the request did not survive the reload")
+            expect(ns.Curator.Donated(key), "the donated slot was lost in the save")
+            local restored = ns.DB.Get().museum.curator
+            expect(restored and restored.week == ns.Curator.Week(), "the saved request lost its week")
+            expectEqual(restored.done, 0, "a saved request invented a commission")
+
+            -- Edited saves: unknown slots go, known ones stay, junk plaque goes.
+            local junk = ns.DB.Normalize({ museum = { curator = {
+                week = "nonsense", done = -5,
+                donated = { nothing = { name = "x" }, mystery = { name = "y" } },
+                lastDone = { theme = "nonsense", pieces = { 1, 2, 3 } },
+            } } })
+            expectEqual(junk.museum.curator.week, 0, "a junk week was kept")
+            expectEqual(junk.museum.curator.done, 0, "a negative count was kept")
+            expectEqual(junk.museum.curator.donated.nothing, nil, "an unknown slot survived")
+            expectEqual(junk.museum.curator.lastDone, nil, "a junk display survived")
+
+            local good = ns.DB.Normalize({ museum = { curator = {
+                week = 12, done = 2,
+                donated = { [key] = { name = "A Real Piece", quality = 3, at = 5 } },
+                lastDone = { theme = theme.key, week = 11, pieces = { "One", "Two", "Three" } },
+            } } })
+            expectEqual(good.museum.curator.week, 12, "a valid week was dropped")
+            expectEqual(good.museum.curator.done, 2, "a valid count was dropped")
+            expect(good.museum.curator.donated[key], "a valid slot was dropped")
+            expectEqual(good.museum.curator.donated[key].name, "A Real Piece", "the piece name was lost")
+            expect(good.museum.curator.lastDone and good.museum.curator.lastDone.theme == theme.key,
+                "a valid display was dropped")
+
+            -- Saves older than this feature gain an empty request, nothing more.
+            local old = ns.DB.Normalize({ museum = { unlocked = true } })
+            expect(old.museum.curator and old.museum.curator.week == 0,
+                "an old save did not gain an empty request")
+            expectEqual(old.museum.curator.done, 0, "an old save invented commissions")
+            expectEqual(next(old.museum.curator.donated), nil, "an old save invented donations")
+        end)
+    end)
+
+    test("the curator stays shut until the first debt payment", function()
+        local theme = ns.Curator.Theme()
+        withScratch(function(scratch)
+            scratch.settings.macroJournal = false
+            scratch.inventory = {}
+            scratch.campaign.payments = 0
+            scratch.museum.unlocked = false
+            scratch.museum.completed = false
+            scratch.regular.unlocked = false
+            stockFor(theme)
+        end, function(scratch)
+            expectEqual(ns.Curator.Unlocked(), false, "the curator opened before the first payment")
+            local ok, why = ns.Curator.Donate(theme.slots[1].category)
+            expectEqual(ok, false, "a locked curator accepted a piece")
+            expect(type(why) == "string" and why:find("first debt payment", 1, true),
+                "the refusal does not say why: " .. tostring(why))
+            for _, slot in ipairs(ns.Curator.Slots()) do
+                expectEqual(slot.donated, nil, "a locked request recorded a donation")
+                expectEqual(slot.ready, nil, "a locked request offered a piece")
+            end
+            expectEqual(ns.Curator.Bonus(), 0, "a locked curator paid a bonus")
+
+            scratch.credits = 40000
+            expect(ns.Campaign.Pay(), "the first payment failed")
+            expect(ns.Curator.Unlocked(), "the curator did not open after the first payment")
+        end)
+    end)
+
     return results
 end
 
